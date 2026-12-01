@@ -1,4 +1,5 @@
 #include "LidarImplementations.h"
+#include "lidars/LidarChunk.h"
 #include "lidars/dummy/ButterLidar.h"
 
 #include <dlfcn.h>
@@ -93,7 +94,13 @@ BaseLidarClientPtr createLidarClient(const std::string& lidarType, const nlohman
 	{
 		try
 		{
-			return make_dynamic_client<BaseLidarClient>("liblivox2_lib.so", "create_livox_client", "destroy_livox_client");
+			auto client = make_dynamic_client<BaseLidarClient>("liblivox2_lib.so", "create_livox_client", "destroy_livox_client");
+			if(!dynamic_cast<ChunkedLidarClient*>(client.get()))
+			{
+				std::cerr << "This Livox plugin records unfiltered points. Update liblivox2_lib.so to enable the zero-return filter." << std::endl;
+			}
+			client->Init(config);
+			return client;
 		}
 		catch(const std::exception& e)
 		{

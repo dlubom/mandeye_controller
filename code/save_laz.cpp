@@ -50,6 +50,11 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 		}
 	}
 
+	if(buffer->empty())
+	{
+		min_x = min_y = min_z = max_x = max_y = max_z = 0.0;
+	}
+
 	std::cout << "processing: " << filename << "points " << buffer->size() << std::endl;
 
 	laszip_POINTER laszip_writer;

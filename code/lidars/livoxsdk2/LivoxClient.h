@@ -1,6 +1,6 @@
 #pragma once
 
-#include "lidars/BaseLidarClient.h"
+#include "lidars/LidarChunk.h"
 #include "livox_lidar_def.h"
 #include "utils/TimeStampProvider.h"
 #include <atomic>
@@ -14,9 +14,11 @@
 namespace mandeye
 {
 
-class LivoxClient : public BaseLidarClient
+class LivoxClient : public ChunkedLidarClient
 {
 public:
+	void Init(const nlohmann::json& config) override;
+
 	nlohmann::json produceStatus() override;
 
 	//! starts LivoxSDK2, interface is IP of listen interface (IP of network cards with Livox connected
@@ -29,6 +31,7 @@ public:
 	void stopLog() override;
 
 	std::pair<LidarPointsBufferPtr, LidarIMUBufferPtr> retrieveData() override;
+	LidarChunk retrieveChunk() override;
 
 	//! Return current mapping from serial number to lidar id
 	std::unordered_map<uint32_t, std::string> getSerialNumberToLidarIdMapping() const override;
@@ -55,6 +58,9 @@ private:
 
 	LidarPointsBufferPtr m_bufferLivoxPtr{nullptr};
 	LidarIMUBufferPtr m_bufferIMUPtr{nullptr};
+	std::map<uint32_t, ZeroPointStats::Head> m_zeroPointsByHandle;
+	// Older controllers skip Init() and expect the original unfiltered stream.
+	bool m_dropZeroXyz{false};
 
 	std::mutex m_timestampMutex;
 	uint64_t m_timestamp{0};
