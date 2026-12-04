@@ -32,16 +32,10 @@ std::string ReplaceAll(std::string str, const std::string& from, const std::stri
 	return str;
 }
 
-void LivoxClient::Init(const nlohmann::json& config)
-{
-	m_dropZeroXyz = dropZeroXyzFromConfig(config);
-}
-
 nlohmann::json LivoxClient::produceStatus()
 {
 	nlohmann::json data;
 	data["init_success"] = init_succes;
-	data["drop_zero_xyz"] = m_dropZeroXyz;
 	data["is_synced"] = isSynced();
 	data["data_flowing"] = isDataFlowing();
 	if(!m_LivoxLidarInfo.empty())
@@ -173,7 +167,6 @@ void LivoxClient::startLog()
 	std::lock_guard<std::mutex> lcK2(m_bufferImuMutex);
 	m_bufferLivoxPtr = std::make_shared<LidarPointsBuffer>();
 	m_bufferIMUPtr = std::make_shared<LidarIMUBuffer>();
-	m_zeroPointsByHandle.clear();
 	m_tagsByHandle.clear();
 	std::lock_guard<std::mutex> lcK3(m_lastChunkTagsMutex);
 	m_lastChunkTags.reset();
@@ -185,34 +178,25 @@ void LivoxClient::stopLog()
 	std::lock_guard<std::mutex> lcK2(m_bufferImuMutex);
 	m_bufferLivoxPtr = nullptr;
 	m_bufferIMUPtr = nullptr;
-	m_zeroPointsByHandle.clear();
 	m_tagsByHandle.clear(); // m_lastChunkTags stays: the status of the scan's last chunk is saved after stopLog()
 }
 
 std::pair<LidarPointsBufferPtr, LidarIMUBufferPtr> LivoxClient::retrieveData()
 {
-	auto chunk = retrieveChunk();
-	return {std::move(chunk.points), std::move(chunk.imu)};
-}
-
-LidarChunk LivoxClient::retrieveChunk()
-{
-	LidarChunk chunk{std::make_shared<LidarPointsBuffer>(), std::make_shared<LidarIMUBuffer>(), ZeroPointStats{}};
-	chunk.zeroPoints->filterEnabled = m_dropZeroXyz;
+	LidarPointsBufferPtr returnPointerLidar{std::make_shared<LidarPointsBuffer>()};
+	LidarIMUBufferPtr returnPointerImu{std::make_shared<LidarIMUBuffer>()};
 	LivoxTagStats tags;
 	{
 		std::lock_guard<std::mutex> lck1(m_bufferLidarMutex);
 		std::lock_guard<std::mutex> lck2(m_bufferImuMutex);
-		std::swap(m_bufferLivoxPtr, chunk.points);
-		std::swap(m_bufferIMUPtr, chunk.imu);
-		std::swap(m_zeroPointsByHandle, chunk.zeroPoints->byHandle);
+		std::swap(m_bufferIMUPtr, returnPointerImu);
+		std::swap(m_bufferLivoxPtr, returnPointerLidar);
 		std::swap(m_tagsByHandle, tags.byHandle);
 	}
 	{
 		std::lock_guard<std::mutex> lock(m_lidarInfoMutex);
 		for(const auto& [handle, serial] : m_handleToSerialNumber)
 		{
-			chunk.zeroPoints->byHandle[handle].serialNumber = serial;
 			tags.byHandle[handle].serialNumber = serial;
 		}
 	}
@@ -220,7 +204,7 @@ LidarChunk LivoxClient::retrieveChunk()
 		std::lock_guard<std::mutex> lock(m_lastChunkTagsMutex);
 		m_lastChunkTags = std::move(tags);
 	}
-	return chunk;
+	return {returnPointerLidar, returnPointerImu};
 }
 void LivoxClient::testThread()
 {
@@ -328,27 +312,23 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 			return;
 		}
 		auto& buffer = this_ptr->m_bufferLivoxPtr;
-		auto& counts = this_ptr->m_zeroPointsByHandle[handle];
 		auto& tags = this_ptr->m_tagsByHandle[handle];
 		for(uint32_t i = 0; i < data->dot_num; i++)
 		{
-			const uint64_t timestamp =
-				toUint64.data + static_cast<uint64_t>(i) * (double(data->time_interval * 100) / data->dot_num); //unit for interval is 0.1 us = 100 ns
-			const auto& raw = p_point_data[i];
-			if(timestamp == 0 || counts.record(raw.x, raw.y, raw.z, this_ptr->m_dropZeroXyz))
-			{
-				continue;
-			}
 			LidarPoint point;
-			point.x = 0.001 * raw.x;
-			point.y = 0.001 * raw.y;
-			point.z = 0.001 * raw.z;
-			point.intensity = raw.reflectivity;
-			point.tag = raw.tag;
+			point.x = 0.001 * p_point_data[i].x;
+			point.y = 0.001 * p_point_data[i].y;
+			point.z = 0.001 * p_point_data[i].z;
+			point.intensity = p_point_data[i].reflectivity;
+			point.tag = p_point_data[i].tag;
 			point.laser_id = laser_id;
-			point.timestamp = timestamp;
-			buffer->push_back(point);
-			tags.record(raw.tag); // points kept in the buffer: after the zero filter, before decimation
+			point.timestamp =
+				toUint64.data + static_cast<uint64_t>(i) * (double(data->time_interval * 100) / data->dot_num); //unit for interval is 0.1 us = 100 ns
+			if(point.timestamp > 0 && (point.x != 0 || point.y != 0 || point.z != 0))
+			{
+				buffer->push_back(point);
+				tags.record(point.tag);
+			}
 		}
 	}
 	else if(data->data_type == kLivoxLidarCartesianCoordinateLowData)

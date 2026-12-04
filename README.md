@@ -206,9 +206,7 @@ sudo make package
 
 The package will be available in the build directory.
 
-# LiDAR configuration
-
-## Choosing Lidar SDK
+# Choosing Lidar SDK
 The software supports different SDKs for the Lidar:
 
 | SDK | Variable | Description                                                                      |                                                               
@@ -226,26 +224,6 @@ You can set the SDK to use in two ways:
   "lidar_sdk": "LIVOX_SDK2"
 }
 ```
-
-## Livox zero-return filter
-
-The Livox plugin records high-resolution Cartesian packets (Cartesian High).
-It skips Cartesian Low and spherical packets in both filter modes. By default,
-the plugin drops exact raw `(0, 0, 0)` returns before buffering. To keep those
-returns, add `"drop_zero_xyz": false` to `/media/usb/mandeye_config.json` and
-restart the controller.
-
-The web status table shows whether the filter is on or off. If the controller
-loads an older Livox plugin, it shows `N/A` and recording continues with that
-plugin's unfiltered output. Install the matching `liblivox2_lib.so` to enable
-the filter and its diagnostics.
-
-Each Livox `statusNNNN.json` from the updated plugin reports `zero_xyz` counts
-and percentages for eligible Cartesian High returns before filtering and
-decimation, in total and per head, even when filtering is off. A discovered
-head that sent no points in the chunk has `input_points` equal to zero and
-`zero_percent` equal to `null`. `filtered_points` counts the returns removed by
-the filter. Decimation uses the number of points left in the buffer.
 
 ## Livox point tag in LAZ and mLAZ files
 
