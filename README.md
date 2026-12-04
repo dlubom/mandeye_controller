@@ -273,7 +273,8 @@ first chunk of a scan is saved.
 
 ## Point-cloud format: LAZ or lossless mLAZ
 
-By default every chunk is saved as `lidarNNNN.laz`, exactly as before. The
+By default every chunk is saved as `lidarNNNN.laz`, as before (Livox points
+also carry the full tag in `point_source_ID`, see "Livox point tag" above). The
 controller can also save chunks as `lidarNNNN.mlaz`, a lossless format from the
 mLAZ codec (https://gitlab.com/GitMF/mlaz, submodule `3rd/mlaz`). Choose the
 format with `point_format` in `/media/usb/mandeye_config.json` and restart the
