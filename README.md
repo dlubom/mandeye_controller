@@ -285,11 +285,15 @@ Each `statusNNNN.json` reports `point_format` (`configured`, `effective`,
 `warning` and `last_chunk`, the format the chunk was saved in) and, when mLAZ
 is on, `lastMlazStatus`. The web status table shows the format.
 
-`test/mlaz` checks the mLAZ writer against the LAZ writer without LiDAR SDKs:
+`test/mlaz` checks the mLAZ writer against the LAZ writer without LiDAR SDKs
+(needs `libzstd-dev zlib1g-dev nlohmann-json3-dev` and Python with laspy/lazrs):
 
 ```bash
+git submodule update --init 3rd/LASzip 3rd/tracy 3rd/mlaz
+make -C 3rd/mlaz mlaz                      # the mlaz tool, decodes .mlaz
+pip install "laspy[lazrs]"
 cmake -S test/mlaz -B build-mlaz-test && cmake --build build-mlaz-test -j
-python3 test/mlaz/check_save_mlaz.py --test build-mlaz-test/test_save_mlaz --mlaz PATH/TO/mlaz
+python3 test/mlaz/check_save_mlaz.py --test build-mlaz-test/test_save_mlaz --mlaz 3rd/mlaz/mlaz
 ```
 
 # Installation and usage of the package

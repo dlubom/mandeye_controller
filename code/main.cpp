@@ -49,8 +49,8 @@ std::shared_ptr<GNSSClient> gnssClientPtr;
 std::shared_ptr<FileSystemClient> fileSystemClientPtr;
 std::shared_ptr<Publisher> publisherPtr;
 mandeye::LazStats lastFileSaveStats; // updated by savePointcloudData return value
-mandeye::PointFormatSetting pointFormat; // "point_format" from mandeye_config.json, resolved at start
-std::mutex lastMlazMutex; // guards the two below, read by the web status thread
+std::mutex lastMlazMutex; // guards the three below, read by the web status thread
+mandeye::PointFormatSetting pointFormat; // "point_format" from mandeye_config.json, set at start before stateWatcher runs
 mandeye::LazStats lastMlazSaveStats;
 std::string lastChunkFormat; // what the last chunk was saved as: laz, mlaz, both, laz (mlaz failed), ...
 double usbWriteSpeed10Mb = 0.0;
@@ -154,11 +154,11 @@ std::string produceReport(bool reportUSB = true, const ZeroPointStats* zeroPoint
 	}
 
 	j["lastLazStatus"] = lastFileSaveStats.produceStatus();
-	j["point_format"]["configured"] = pointFormat.configured;
-	j["point_format"]["effective"] = toString(pointFormat.format);
-	j["point_format"]["warning"] = pointFormat.warning;
 	{
 		std::lock_guard<std::mutex> lock(lastMlazMutex);
+		j["point_format"]["configured"] = pointFormat.configured;
+		j["point_format"]["effective"] = toString(pointFormat.format);
+		j["point_format"]["warning"] = pointFormat.warning;
 		j["point_format"]["last_chunk"] = lastChunkFormat;
 		if(pointFormat.format != PointFormat::Laz)
 		{
@@ -899,7 +899,11 @@ int main(int argc, char** argv)
 		mandeye::lidarSDKToUse = mandeye::configJson["lidar_sdk"].get<std::string>();
 	}
 	std::cout << "Lidar SDK to use from config: " << mandeye::lidarSDKToUse << std::endl;
-	mandeye::pointFormat = mandeye::resolvePointFormat(mandeye::configJson, mandeye::lidarSDKToUse);
+	{
+		// the web server thread already reads it
+		std::lock_guard<std::mutex> lock(mandeye::lastMlazMutex);
+		mandeye::pointFormat = mandeye::resolvePointFormat(mandeye::configJson, mandeye::lidarSDKToUse);
+	}
 	std::cout << "Point format: " << mandeye::toString(mandeye::pointFormat.format) << " (mLAZ " << MANDEYE_MLAZ_VERSION << ")" << std::endl;
 	if(!mandeye::pointFormat.warning.empty())
 	{

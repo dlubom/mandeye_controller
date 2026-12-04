@@ -6,7 +6,10 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <string>
 
 using mandeye::LidarPoint;
@@ -75,6 +78,33 @@ void writeCase(const std::filesystem::path& dir, const std::string& name, size_t
 			  << (mlaz ? mlaz->m_decimationStep : 0) << std::endl;
 }
 
+// A failed mLAZ save (here: the file exists, the writer never replaces one) must return nullopt
+// without throwing, so the controller can fall back to LAZ; no file is touched or left behind.
+void checkFailedSave(const std::filesystem::path& dir)
+{
+	const auto path = dir / "exists.mlaz";
+	{
+		std::ofstream f(path, std::ios::binary | std::ios::trunc);
+		f << "keep";
+	}
+	std::optional<mandeye::LazStats> stats;
+	bool threw = false;
+	try
+	{
+		stats = mandeye::saveMlaz(path.string(), makeBuffer(1000), "");
+	}
+	catch(...)
+	{
+		threw = true;
+	}
+	std::ifstream f(path, std::ios::binary);
+	const std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+	expect(!threw && !stats, "failed save -> nullopt, no exception");
+	expect(content == "keep", "failed save -> existing file untouched");
+	expect(!std::filesystem::exists(path.string() + ".part"), "failed save -> no .part left");
+	std::filesystem::remove(path);
+}
+
 void checkSwitch()
 {
 	using mandeye::PointFormat;
@@ -114,6 +144,7 @@ int main(int argc, char** argv)
 	const std::filesystem::path dir = argv[1];
 	std::filesystem::create_directories(dir);
 	checkSwitch();
+	checkFailedSave(dir);
 	writeCase(dir, "small", 123457); // several mLAZ frames, last one partial
 	writeCase(dir, "empty", 0);
 	writeCase(dir, "one", 1);
