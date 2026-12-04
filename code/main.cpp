@@ -7,6 +7,7 @@
 
 #include "save_data.h"
 #include "save_laz.h"
+#include "save_mlaz.h"
 #include "state.h"
 #include <FileSystemClient.h>
 
@@ -48,6 +49,10 @@ std::shared_ptr<GNSSClient> gnssClientPtr;
 std::shared_ptr<FileSystemClient> fileSystemClientPtr;
 std::shared_ptr<Publisher> publisherPtr;
 mandeye::LazStats lastFileSaveStats; // updated by savePointcloudData return value
+mandeye::PointFormatSetting pointFormat; // "point_format" from mandeye_config.json, resolved at start
+std::mutex lastMlazMutex; // guards the two below, read by the web status thread
+mandeye::LazStats lastMlazSaveStats;
+std::string lastChunkFormat; // what the last chunk was saved as: laz, mlaz, both, laz (mlaz failed), ...
 double usbWriteSpeed10Mb = 0.0;
 double usbWriteSpeed1Mb = 0.0;
 
@@ -149,6 +154,17 @@ std::string produceReport(bool reportUSB = true, const ZeroPointStats* zeroPoint
 	}
 
 	j["lastLazStatus"] = lastFileSaveStats.produceStatus();
+	j["point_format"]["configured"] = pointFormat.configured;
+	j["point_format"]["effective"] = toString(pointFormat.format);
+	j["point_format"]["warning"] = pointFormat.warning;
+	{
+		std::lock_guard<std::mutex> lock(lastMlazMutex);
+		j["point_format"]["last_chunk"] = lastChunkFormat;
+		if(pointFormat.format != PointFormat::Laz)
+		{
+			j["lastMlazStatus"] = lastMlazSaveStats.produceStatus();
+		}
+	}
 	if(zeroPoints)
 	{
 		j["zero_xyz"] = zeroPoints->produceStatus();
@@ -262,6 +278,57 @@ void saveStatusData(const std::string& directory, int chunk, const std::optional
 	std::ofstream lidarStream(lidarFilePath);
 	lidarStream << produceReport(false, zeroPoints ? &*zeroPoints : nullptr);
 	system("sync");
+}
+
+// Saves the chunk's points in the configured point format. With "laz" the calls are the same as before
+// mLAZ existed. Returns the LiDAR list stored in the .mlaz file (if one was written), so that
+// lidarNNNN.sn gets the same list.
+std::optional<std::unordered_map<uint32_t, std::string>> savePoints(LidarPointsBufferPtr buffer, const std::string& directory, int chunk)
+{
+	if(pointFormat.format == PointFormat::Laz)
+	{
+		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk);
+		if(saveStats)
+			lastFileSaveStats = *saveStats;
+		std::lock_guard<std::mutex> lock(lastMlazMutex);
+		lastChunkFormat = saveStats ? "laz" : "none";
+		return std::nullopt;
+	}
+
+	auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
+	bool lazSaved = false;
+	if(pointFormat.format == PointFormat::Both)
+	{
+		// LAZ first: an mLAZ error never costs the LAZ file
+		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk);
+		if(saveStats)
+			lastFileSaveStats = *saveStats;
+		lazSaved = saveStats.has_value();
+	}
+	auto [mlazFn, mlazStats] = savePointcloudMlaz(buffer, directory, chunk, lidarListText(lidarList));
+	std::string written;
+	if(pointFormat.format == PointFormat::Both)
+	{
+		written = lazSaved && mlazStats ? "both" : lazSaved ? "laz (mlaz failed)" : mlazStats ? "mlaz (laz failed)" : "none";
+	}
+	else if(mlazStats)
+	{
+		hardware::OnSavedLaz(mlazFn);
+		written = "mlaz";
+	}
+	else
+	{
+		// mLAZ only, but it failed: keep the chunk as LAZ
+		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk);
+		if(saveStats)
+			lastFileSaveStats = *saveStats;
+		written = saveStats ? "laz (mlaz failed)" : "none";
+	}
+	std::lock_guard<std::mutex> lock(lastMlazMutex);
+	if(mlazStats)
+		lastMlazSaveStats = *mlazStats;
+	lastChunkFormat = written;
+	return lidarList;
 }
 
 void stateWatcher()
@@ -514,12 +581,10 @@ void stateWatcher()
 				}
 				else
 				{
-					auto [fn, saveStats] = savePointcloudData(lidarBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-					if(saveStats)
-						lastFileSaveStats = *saveStats;
+					auto mlazLidarList = savePoints(lidarBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 					saveImuData(imuBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 					saveStatusData(continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS, zeroPoints);
-					auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
+					auto lidarList = mlazLidarList ? *mlazLidarList : lidarClientPtr->getSerialNumberToLidarIdMapping();
 					saveLidarList(lidarList, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 					if(gnssClientPtr)
 					{
@@ -611,12 +676,10 @@ void stateWatcher()
 			}
 			else
 			{
-				auto [fn, saveStats] = savePointcloudData(lidarBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				if(saveStats)
-					lastFileSaveStats = *saveStats;
+				auto mlazLidarList = savePoints(lidarBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 				saveImuData(imuBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 				saveStatusData(continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS, zeroPoints);
-				auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
+				auto lidarList = mlazLidarList ? *mlazLidarList : lidarClientPtr->getSerialNumberToLidarIdMapping();
 				saveLidarList(lidarList, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 
 				if(gnssClientPtr)
@@ -706,13 +769,11 @@ void stateWatcher()
 			}
 			else
 			{
-				auto [fn, saveStats] = savePointcloudData(lidarBuffer, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				if(saveStats)
-					lastFileSaveStats = *saveStats;
+				auto mlazLidarList = savePoints(lidarBuffer, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 				saveImuData(imuBuffer, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 				saveStatusData(stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS, zeroPoints);
 
-				auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
+				auto lidarList = mlazLidarList ? *mlazLidarList : lidarClientPtr->getSerialNumberToLidarIdMapping();
 				saveLidarList(lidarList, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 
 				if(gnssClientPtr)
@@ -838,6 +899,12 @@ int main(int argc, char** argv)
 		mandeye::lidarSDKToUse = mandeye::configJson["lidar_sdk"].get<std::string>();
 	}
 	std::cout << "Lidar SDK to use from config: " << mandeye::lidarSDKToUse << std::endl;
+	mandeye::pointFormat = mandeye::resolvePointFormat(mandeye::configJson, mandeye::lidarSDKToUse);
+	std::cout << "Point format: " << mandeye::toString(mandeye::pointFormat.format) << " (mLAZ " << MANDEYE_MLAZ_VERSION << ")" << std::endl;
+	if(!mandeye::pointFormat.warning.empty())
+	{
+		std::cout << "WARNING: " << mandeye::pointFormat.warning << std::endl;
+	}
 
 	std::thread thLivox([&]() {
 		{

@@ -57,6 +57,10 @@
                 $('.msgs_imu').text(counters.imu == null ? 'N/A' : counters.imu);
                 $('.zero_xyz_filter').text(lidar.drop_zero_xyz === true ? 'On' :
                                             lidar.drop_zero_xyz === false ? 'Off' : 'N/A');
+                var pf = obj.point_format || {};
+                $('.point_format').text(pf.effective == null ? 'N/A' :
+                                        pf.effective.toUpperCase() + (pf.last_chunk ? ' (last chunk: ' + pf.last_chunk + ')' : ''));
+                $('.point_format_warning').text(pf.warning ? 'Point format: ' + pf.warning : '');
                 $('.state').text( obj.state);
 
                 if (obj.gnss && obj.gnss.gga)
@@ -201,6 +205,7 @@
         <tr>
             <th>Lidar</th>
             <th>Zero XYZ filter</th>
+            <th>Point format</th>
             <th>IMU</th>
             <th>Disk</th>
             <th>State</th>
@@ -211,6 +216,7 @@
         <tr>
             <td class="msgs_lidar">-1</td>
             <td class="zero_xyz_filter">N/A</td>
+            <td class="point_format">N/A</td>
             <td class="msgs_imu">-1</td>
             <td class="disk">-1</td>
             <td class="state">-1</td>
@@ -218,6 +224,7 @@
             <td class="filesystem"></td>
         </tr>
     </table>
+    <p class="point_format_warning" style="color:red;font-weight:bold"></p>
     <ul id="dirs">
         <li><a href="#"></a></li>
     </ul>
