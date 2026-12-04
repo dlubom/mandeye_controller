@@ -1,0 +1,25 @@
+name: saveLaz LeakSanitizer
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  leak-test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install test dependencies
+        run: |
+          git submodule update --init 3rd/LASzip 3rd/tracy
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nlohmann-json3-dev
+      - name: Run saveLaz tests with LeakSanitizer
+        run: |
+          cmake -S tests/save_laz -B build-laz-test -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-laz-test --parallel
+          ctest --test-dir build-laz-test --output-on-failure
