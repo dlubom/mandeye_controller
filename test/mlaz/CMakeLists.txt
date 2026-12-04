@@ -2,7 +2,7 @@
 #   cmake -S test/mlaz -B build-mlaz-test && cmake --build build-mlaz-test -j
 #   python3 test/mlaz/check_save_mlaz.py --test build-mlaz-test/test_save_mlaz --mlaz 3rd/mlaz/mlaz
 # SAVE_LAZ_SOURCE: save_laz.cpp to compile (default: code/save_laz.cpp), e.g. from another commit,
-# to show that LAZ files are unchanged.
+# to compare its LAZ files with check_save_mlaz.py --laz-base.
 cmake_minimum_required(VERSION 3.13)
 project(mandeye_mlaz_test C CXX)
 set(CMAKE_CXX_STANDARD 17)

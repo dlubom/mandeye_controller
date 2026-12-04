@@ -95,6 +95,10 @@ nlohmann::json LivoxClient::produceStatus()
 	{
 		data["counters"]["lidar"] = 0;
 	}
+	{
+		std::lock_guard<std::mutex> lock(m_lastChunkTagsMutex);
+		data["last_chunk_livox_tag"] = m_lastChunkTags ? m_lastChunkTags->produceStatus() : nlohmann::json(nullptr);
+	}
 
 	std::lock_guard<std::mutex> lcK1(m_bufferLidarMutex);
 	std::lock_guard<std::mutex> lcK2(m_bufferImuMutex);
@@ -170,6 +174,9 @@ void LivoxClient::startLog()
 	m_bufferLivoxPtr = std::make_shared<LidarPointsBuffer>();
 	m_bufferIMUPtr = std::make_shared<LidarIMUBuffer>();
 	m_zeroPointsByHandle.clear();
+	m_tagsByHandle.clear();
+	std::lock_guard<std::mutex> lcK3(m_lastChunkTagsMutex);
+	m_lastChunkTags.reset();
 }
 
 void LivoxClient::stopLog()
@@ -179,6 +186,7 @@ void LivoxClient::stopLog()
 	m_bufferLivoxPtr = nullptr;
 	m_bufferIMUPtr = nullptr;
 	m_zeroPointsByHandle.clear();
+	m_tagsByHandle.clear(); // m_lastChunkTags stays: the status of the scan's last chunk is saved after stopLog()
 }
 
 std::pair<LidarPointsBufferPtr, LidarIMUBufferPtr> LivoxClient::retrieveData()
@@ -191,18 +199,26 @@ LidarChunk LivoxClient::retrieveChunk()
 {
 	LidarChunk chunk{std::make_shared<LidarPointsBuffer>(), std::make_shared<LidarIMUBuffer>(), ZeroPointStats{}};
 	chunk.zeroPoints->filterEnabled = m_dropZeroXyz;
+	LivoxTagStats tags;
 	{
 		std::lock_guard<std::mutex> lck1(m_bufferLidarMutex);
 		std::lock_guard<std::mutex> lck2(m_bufferImuMutex);
 		std::swap(m_bufferLivoxPtr, chunk.points);
 		std::swap(m_bufferIMUPtr, chunk.imu);
 		std::swap(m_zeroPointsByHandle, chunk.zeroPoints->byHandle);
+		std::swap(m_tagsByHandle, tags.byHandle);
 	}
-
-	std::lock_guard<std::mutex> lock(m_lidarInfoMutex);
-	for(const auto& [handle, serial] : m_handleToSerialNumber)
 	{
-		chunk.zeroPoints->byHandle[handle].serialNumber = serial;
+		std::lock_guard<std::mutex> lock(m_lidarInfoMutex);
+		for(const auto& [handle, serial] : m_handleToSerialNumber)
+		{
+			chunk.zeroPoints->byHandle[handle].serialNumber = serial;
+			tags.byHandle[handle].serialNumber = serial;
+		}
+	}
+	{
+		std::lock_guard<std::mutex> lock(m_lastChunkTagsMutex);
+		m_lastChunkTags = std::move(tags);
 	}
 	return chunk;
 }
@@ -313,6 +329,7 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 		}
 		auto& buffer = this_ptr->m_bufferLivoxPtr;
 		auto& counts = this_ptr->m_zeroPointsByHandle[handle];
+		auto& tags = this_ptr->m_tagsByHandle[handle];
 		for(uint32_t i = 0; i < data->dot_num; i++)
 		{
 			const uint64_t timestamp =
@@ -331,6 +348,7 @@ void LivoxClient::PointCloudCallback(uint32_t handle, const uint8_t dev_type, Li
 			point.laser_id = laser_id;
 			point.timestamp = timestamp;
 			buffer->push_back(point);
+			tags.record(raw.tag); // points kept in the buffer: after the zero filter, before decimation
 		}
 	}
 	else if(data->data_type == kLivoxLidarCartesianCoordinateLowData)

@@ -247,6 +247,30 @@ head that sent no points in the chunk has `input_points` equal to zero and
 `zero_percent` equal to `null`. `filtered_points` counts the returns removed by
 the filter. Decimation uses the number of points left in the buffer.
 
+## Livox point tag in LAZ and mLAZ files
+
+Each Livox point carries a tag byte (Mid-360 protocol, point cloud data
+1.2.1.3.4): bits 0-1 confidence of adjacent-object stickiness, bits 2-3 rain,
+fog or dust, bits 4-5 other, bits 6-7 reserved. Every point record (LAS 1.2,
+point format 1) stores it twice:
+
+| Field             | Value                                                  |
+|-------------------|--------------------------------------------------------|
+| `point_source_ID` | the whole tag byte (0-255)                             |
+| `classification`  | `tag & 0x1F`, bits 0-4 only, as in older files         |
+
+Files from older firmware have `point_source_ID` 0; their `classification` is
+the same. The LAZ and mLAZ writers fill both fields the same way; other LiDARs
+write tag 0.
+
+Each Livox `statusNNNN.json` reports `lidar.last_chunk_livox_tag`, a histogram
+of the tag byte for the points of that chunk kept in the buffer (after the zero
+filter, before decimation), in total and per head (`by_head` with `handle` and
+`serial_number`). `histogram` maps a tag value to its point count and leaves out
+values with no points; `bits_5_7_points` counts the points whose tag has bit 5,
+6 or 7 set, which `classification` does not show. The value is `null` until the
+first chunk of a scan is saved.
+
 ## Point-cloud format: LAZ or lossless mLAZ
 
 By default every chunk is saved as `lidarNNNN.laz`, exactly as before. The

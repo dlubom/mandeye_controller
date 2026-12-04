@@ -12,7 +12,7 @@ struct LidarPoint
 	float y{0}; //! Y coordinate in meters
 	float z{0}; //! Z coordinate in meters
 	float intensity{0}; //! Intensity of the point, usually 0-255
-	uint8_t tag{0}; //! Lidar-specific point tag (e.g. Livox tag), saved as LAZ classification
+	uint8_t tag{0}; //! Lidar-specific point tag (e.g. Livox tag), saved as point_source_ID and (bits 0-4) classification
 	uint64_t timestamp{0}; //! Timestamp in nanoseconds, 0 if not set
 	uint8_t line_id{0}; //! Line ID, used to identify the laser that produced this point
 	uint16_t laser_id{0}; //! Laser ID, used to identify the laser that produced this point

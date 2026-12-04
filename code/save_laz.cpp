@@ -150,7 +150,8 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 			const auto& p = buffer->at(i);
 			point->intensity = p.intensity;
 			point->gps_time = p.timestamp * 1e-9;
-			point->classification = p.tag;
+			point->classification = p.tag; // LAS 1.2 keeps bits 0-4 only
+			point->point_source_ID = p.tag; // full tag byte (Livox: bits 5-7 too)
 			point->user_data = p.laser_id;
 			p_count++;
 			coordinates[0] = p.x;
