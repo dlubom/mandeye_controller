@@ -10,7 +10,7 @@
 #include "state.h"
 #include <FileSystemClient.h>
 
-#include "lidars/LidarChunk.h"
+#include "lidars/BaseLidarClient.h"
 #include "lidars/LidarImplementations.h"
 
 #include "compilation_constants.h"
@@ -100,7 +100,7 @@ MemInfo readMemInfo()
 	return info;
 }
 
-std::string produceReport(bool reportUSB = true, const ZeroPointStats* zeroPoints = nullptr)
+std::string produceReport(bool reportUSB = true)
 {
 	json j;
 	j["name"] = "Mandeye";
@@ -149,10 +149,6 @@ std::string produceReport(bool reportUSB = true, const ZeroPointStats* zeroPoint
 	}
 
 	j["lastLazStatus"] = lastFileSaveStats.produceStatus();
-	if(zeroPoints)
-	{
-		j["zero_xyz"] = zeroPoints->produceStatus();
-	}
 
 	std::ostringstream s;
 	s << std::setw(4) << j;
@@ -252,7 +248,7 @@ bool TriggerContinousScanning()
 	return false;
 }
 
-void saveStatusData(const std::string& directory, int chunk, const std::optional<ZeroPointStats>& zeroPoints)
+void saveStatusData(const std::string& directory, int chunk)
 {
 	using namespace std::chrono_literals;
 	char statusName[256];
@@ -260,7 +256,7 @@ void saveStatusData(const std::string& directory, int chunk, const std::optional
 	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(statusName);
 	std::cout << "Savig status to " << lidarFilePath << std::endl;
 	std::ofstream lidarStream(lidarFilePath);
-	lidarStream << produceReport(false, zeroPoints ? &*zeroPoints : nullptr);
+	lidarStream << produceReport(false);
 	system("sync");
 }
 
@@ -499,7 +495,7 @@ void stateWatcher()
 
 				chunkStart = std::chrono::steady_clock::now();
 
-				auto [lidarBuffer, imuBuffer, zeroPoints] = retrieveChunk(*lidarClientPtr);
+				auto [lidarBuffer, imuBuffer] = lidarClientPtr->retrieveData();
 				std::deque<std::string> gnssBuffer;
 				std::deque<std::string> gnssRawBuffer;
 
@@ -518,7 +514,7 @@ void stateWatcher()
 					if(saveStats)
 						lastFileSaveStats = *saveStats;
 					saveImuData(imuBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-					saveStatusData(continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS, zeroPoints);
+					saveStatusData(continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 					auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
 					saveLidarList(lidarList, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 					if(gnssClientPtr)
@@ -585,7 +581,7 @@ void stateWatcher()
 			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
 			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
 
-			auto [lidarBuffer, imuBuffer, zeroPoints] = retrieveChunk(*lidarClientPtr);
+			auto [lidarBuffer, imuBuffer] = lidarClientPtr->retrieveData();
 			std::deque<std::string> gnssData;
 			lidarClientPtr->stopLog();
 			if(gnssClientPtr)
@@ -615,7 +611,7 @@ void stateWatcher()
 				if(saveStats)
 					lastFileSaveStats = *saveStats;
 				saveImuData(imuBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				saveStatusData(continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS, zeroPoints);
+				saveStatusData(continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 				auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
 				saveLidarList(lidarList, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 
@@ -692,7 +688,7 @@ void stateWatcher()
 			{
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
 			}
-			auto [lidarBuffer, imuBuffer, zeroPoints] = retrieveChunk(*lidarClientPtr);
+			auto [lidarBuffer, imuBuffer] = lidarClientPtr->retrieveData();
 			std::deque<std::string> gnssData;
 			lidarClientPtr->stopLog();
 			if(gnssClientPtr)
@@ -710,7 +706,7 @@ void stateWatcher()
 				if(saveStats)
 					lastFileSaveStats = *saveStats;
 				saveImuData(imuBuffer, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				saveStatusData(stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS, zeroPoints);
+				saveStatusData(stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
 
 				auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
 				saveLidarList(lidarList, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);

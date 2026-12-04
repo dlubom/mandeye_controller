@@ -30,7 +30,7 @@
                         list.innerHTML += "<li>"+obj.fs.FileSystemClient.dirs[i] +"</li>";
                     }
                 }
-                if (obj.gnss && obj.gnss.gga)
+                if (obj.hasOwnProperty('gnss'))
                 {
                     $('.gnss').text( obj.gnss.gga.satellites_tracked);
                 }
@@ -51,15 +51,11 @@
             }).then(function(data) {
                 var obj = jQuery.parseJSON(data);
 
-                var lidar = obj.lidar || {};
-                var counters = lidar.counters || {};
-                $('.msgs_lidar').text(counters.lidar == null ? 'N/A' : counters.lidar);
-                $('.msgs_imu').text(counters.imu == null ? 'N/A' : counters.imu);
-                $('.zero_xyz_filter').text(lidar.drop_zero_xyz === true ? 'On' :
-                                            lidar.drop_zero_xyz === false ? 'Off' : 'N/A');
+                $('.msgs_lidar').text( obj.lidar.counters.lidar);
+                $('.msgs_imu').text( obj.lidar.counters.imu);
                 $('.state').text( obj.state);
 
-                if (obj.gnss && obj.gnss.gga)
+                if (obj.hasOwnProperty('gnss'))
                 {
                     $('.gnss').text( obj.gnss.gga.satellites_tracked);
                 }
@@ -200,7 +196,6 @@
     <table>
         <tr>
             <th>Lidar</th>
-            <th>Zero XYZ filter</th>
             <th>IMU</th>
             <th>Disk</th>
             <th>State</th>
@@ -210,7 +205,6 @@
         </tr>
         <tr>
             <td class="msgs_lidar">-1</td>
-            <td class="zero_xyz_filter">N/A</td>
             <td class="msgs_imu">-1</td>
             <td class="disk">-1</td>
             <td class="state">-1</td>
