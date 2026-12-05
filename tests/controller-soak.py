@@ -82,6 +82,9 @@ def settled_sample(pid, output, started, chunks):
 
 
 def verify_chunk(path, report, points_per_second, mode):
+    bounds = ((10_000, 19_990), (-30_000, -20_010), (40_000, 49_990)) if mode == "livox" else (
+        (10_000, 20_230), (20_000, 30_230), (30_000, 40_230)
+    )
     with laspy.open(path) as cloud:
         assert cloud.header.are_points_compressed, path
         low, high, count = None, None, 0
@@ -93,16 +96,21 @@ def verify_chunk(path, report, points_per_second, mode):
             count += len(points)
             first_time = min(first_time, float(points.gps_time.min()))
             last_time = max(last_time, float(points.gps_time.max()))
+            for axis, (lower, upper) in zip("XYZ", bounds):
+                values = points[axis]
+                assert values.min() >= lower and values.max() <= upper, f"unexpected {mode} {axis} in {path}"
+            assert (points.user_data == 0).all(), f"unexpected lidar ID in {path}"
             if mode == "livox":
                 assert (points.intensity == 37).all(), f"unexpected Livox reflectivity in {path}"
-                assert lo >= 10_000 and hi <= 19_990, f"unexpected Livox X coordinate in {path}"
         assert count == cloud.header.point_count == report["lastLazStatus"]["points_count"] > 0, path
         assert low != high, f"constant X in {path}"
+        assert 0 < first_time <= last_time <= time.time() + 1, f"invalid GPS time in {path}"
 
-    if report["state"] == "SCANNING":
+    periodic = report["state"] == "SCANNING"
+    span = last_time - first_time
+    if periodic:
         # Compare with source time so a longer chunk cannot hide a slow producer.
         received = count * report["lastLazStatus"]["decimation_step"]
-        span = last_time - first_time
         assert span >= 4, f"only {span:.2f} seconds of input in {path}"
         assert received / span >= points_per_second * 0.8, f"only {received / span:.0f} input points/s in {path}"
 
@@ -110,11 +118,14 @@ def verify_chunk(path, report, points_per_second, mode):
     imu = path.with_name(f"imu{index}.csv")
     with imu.open() as rows:
         assert next(rows).split()[:4] == ["timestamp", "gyroX", "gyroY", "gyroZ"], imu
-        timestamp, *axes, _, epoch = next(rows).split()
-        assert int(timestamp) > 0 and int(epoch) > 0 and len(axes) == 6, imu
-        if mode == "livox":
+        imu_count = 0
+        for imu_count, row in enumerate(rows, start=1):
+            timestamp, *axes, sensor, epoch = row.split()
+            assert int(timestamp) > 0 and int(epoch) > 0 and sensor == "0", imu
             assert list(map(float, axes)) == [.01, .02, .03, .1, .2, .3], imu
-        imu_count = 1 + sum(1 for _ in rows)
+        assert imu_count > 0, imu
+        if periodic:
+            assert imu_count >= 100 * span, f"only {imu_count / span:.0f} IMU rows/s in {imu}"
 
     lidar_serials = path.with_suffix(".sn")
     if mode == "livox":
@@ -127,17 +138,18 @@ def verify_chunk(path, report, points_per_second, mode):
     path.unlink()
     imu.unlink()
     lidar_serials.unlink()
+    return last_time
 
 
 def verify_new_chunks(repo, status, next_chunk, args):
     filename = status["lastLazStatus"]["filename"]
     if not filename:
-        return next_chunk, None
+        return next_chunk, None, None
     latest = Path(filename)
     assert latest.parent.parent == repo and latest.parent.match("continousScanning_[0-9][0-9][0-9][0-9]"), latest
     last_index = int(latest.stem.removeprefix("lidar"))
     assert last_index + 1 >= next_chunk, f"chunk index went backwards: {latest}"
-    saved_state = None
+    saved_state = last_time = None
     for number in range(next_chunk, last_index + 1):
         path = latest.with_name(f"lidar{number:04d}.laz")
         report_path = path.with_name(f"status{number:04d}.json")
@@ -145,9 +157,9 @@ def verify_new_chunks(repo, status, next_chunk, args):
         assert Path(report["lastLazStatus"]["filename"]) == path, report
         saved_state = report["state"]
         assert saved_state in ("SCANNING", "STOPPING"), report
-        verify_chunk(path, report, args.points_per_second, args.mode)
+        last_time = verify_chunk(path, report, args.points_per_second, args.mode)
         report_path.unlink()
-    return last_index + 1, saved_state
+    return last_index + 1, saved_state, last_time
 
 
 def exercise(controller, peer, repo, output, args, sdk):
@@ -175,14 +187,15 @@ def exercise(controller, peer, repo, output, args, sdk):
             status = status_of(controller)
             assert status["state"] == "SCANNING", status["state"]
             sample(controller.pid, output, started, "SCANNING", next_chunk)
-            next_chunk, saved_state = verify_new_chunks(repo, status, next_chunk, args)
+            next_chunk, saved_state, last_time = verify_new_chunks(repo, status, next_chunk, args)
             now = time.monotonic()
             if saved_state == "SCANNING":
                 last_chunk = now
                 if cycle == 1:
                     usage = sample(controller.pid, output, started, "AFTER_PERIODIC", next_chunk)
                     continuous.append(usage)
-                if now >= deadline:
+                # Stop just after a completed periodic save so no other periodic write is in flight.
+                if now >= deadline and time.time() - last_time < 3:
                     break
             assert now - last_chunk < 20, "no periodic chunk written in 20 seconds"
 
@@ -190,8 +203,9 @@ def exercise(controller, peer, repo, output, args, sdk):
         time.sleep(0.5)
         request("/trig/stop_bag")
         status = wait_for_state(controller, peer, "IDLE")
-        next_chunk, saved_state = verify_new_chunks(repo, status, next_chunk, args)
-        assert saved_state == "STOPPING", "no final chunk written"
+        after_stop, saved_state, _ = verify_new_chunks(repo, status, next_chunk, args)
+        assert after_stop == next_chunk + 1 and saved_state == "STOPPING", "expected one final chunk"
+        next_chunk = after_stop
         idle.append(settled_sample(controller.pid, output, started, next_chunk))
         print(f"After Stop Record: {idle[-1]}", flush=True)
 

@@ -102,7 +102,7 @@ def serve_command(sock, mode):
 
 def simulate(points_per_second):
     # 96 Cartesian points fit in one UDP datagram without fragmentation.
-    points = min(96, max(1, points_per_second // 100))
+    points = 96
     period = points / points_per_second
     interval = (points - 1) * 10_000_000 // points_per_second
     packets_per_frame = max(1, points_per_second // (10 * points))
