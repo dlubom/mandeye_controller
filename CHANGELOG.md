@@ -1,4 +1,16 @@
 # Changelog
+
+## [Unreleased]
+
+### Changed
+
+- Bookworm ARM64 uses one package for RPi 4, RPi 5, Pro CM4 and CM5 Direct. On first migration, map the scanner's existing hardware settings to `/etc/mandeye/device.json` and follow the activation steps in the README.
+- Stable GitHub releases include the tested Bookworm ARM64 package, its SHA-256 checksum and the notes for that version.
+
+### Fixed
+
+- Livox recording discards returns with all three coordinates equal to zero.
+
 ## [0.82] - 2026-11-07
 
 ### New features

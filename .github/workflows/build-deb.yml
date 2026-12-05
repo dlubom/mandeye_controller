@@ -1,10 +1,15 @@
 name: Test packages (Bookworm ARM64)
-run-name: Bookworm ARM64 PR ${{ github.event.pull_request.number || 0 }} ${{ (github.event.action != 'edited' || github.event.changes.base != null) && github.sha || 'skipped-edit' }}
+run-name: >-
+  ${{ github.event_name == 'push' && format('Bookworm ARM64 release {0}', github.ref_name) ||
+      format('Bookworm ARM64 PR {0} {1}', github.event.pull_request.number || 0,
+      (github.event.action != 'edited' || github.event.changes.base != null) && github.sha || 'skipped-edit') }}
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
+  push:
+    tags: ['v[0-9]*']
 
 permissions:
   contents: read
@@ -31,11 +36,17 @@ jobs:
     if: >-
       !cancelled() &&
       (needs.building.result == 'success' || needs.building.result == 'skipped') &&
+      (github.event_name != 'push' || github.event.created) &&
       (github.event.action != 'edited' || github.event.changes.base != null)
     runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
       actions: read
+    outputs:
+      package: ${{ env.PACKAGE }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+      release_commit: ${{ steps.release.outputs.commit }}
     env:
       PACKAGE: mandeye-multisensor-bookworm-arm64-${{ github.sha }}-a${{ github.run_attempt }}.deb
       LEGACY_SHA: e1b5bd69ec38a4c05ca5a6110ae87803709ea2c4
@@ -43,7 +54,24 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+          fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
+
+      - name: Validate release tag and notes
+        id: release
+        if: github.event_name == 'push'
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          commit=$(git rev-parse --verify "$GITHUB_SHA^{commit}")
+          test "$(git rev-parse HEAD)" = "$commit"
+          if ! git merge-base --is-ancestor "$commit" "origin/$DEFAULT_BRANCH"; then
+            echo "Release tag must point to a commit on $DEFAULT_BRANCH." >&2
+            exit 1
+          fi
+          python3 .github/ci/release_notes.py --tag "$GITHUB_REF_NAME" > /dev/null
+          printf 'RELEASE_VERSION=%s\nRELEASE_COMMIT=%s\n' "${GITHUB_REF_NAME#v}" "$commit" >> "$GITHUB_ENV"
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
 
       - name: Test package publication, storage and activation
         run: |
@@ -81,7 +109,8 @@ jobs:
       - name: Build on Raspberry Pi OS Bookworm ARM64 libraries
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/src" -w /src -v "$RUNNER_TEMP/packages:/packages" \
-            -e PACKAGE -e GITHUB_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e LEGACY_SHA \
+            -e PACKAGE -e "GITHUB_SHA=${RELEASE_COMMIT:-$GITHUB_SHA}" \
+            -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e LEGACY_SHA -e RELEASE_VERSION \
             debian:bookworm bash .github/ci/build-deb.sh
 
       - name: Test installed scanner on clean Bookworm
@@ -91,7 +120,8 @@ jobs:
 
       - name: Test fresh installation and real dpkg migration
         run: |
-          bash tests/package/boot-test.sh "$RUNNER_TEMP/packages/$PACKAGE" "$RUNNER_TEMP/packages/legacy.deb"
+          GITHUB_SHA="${RELEASE_COMMIT:-$GITHUB_SHA}" \
+            bash tests/package/boot-test.sh "$RUNNER_TEMP/packages/$PACKAGE" "$RUNNER_TEMP/packages/legacy.deb"
 
       - name: Upload the tested package
         id: upload
@@ -108,7 +138,48 @@ jobs:
         env:
           ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
           PACKAGE_URL: ${{ steps.upload.outputs.artifact-url }}
-        run: bash .github/ci/package-summary.sh
+        run: GITHUB_SHA="${RELEASE_COMMIT:-$GITHUB_SHA}" bash .github/ci/package-summary.sh
+
+  publish:
+    name: Publish stable release
+    if: github.event_name == 'push' && github.event.created
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.build.outputs.release_commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: ${{ runner.temp }}/release-assets
+      - name: Prepare release assets
+        env:
+          PACKAGE: ${{ needs.build.outputs.package }}
+          ARTIFACT_DIGEST: ${{ needs.build.outputs.artifact_digest }}
+        run: |
+          python3 .github/ci/release_notes.py --tag "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
+          cd "$RUNNER_TEMP/release-assets"
+          printf '%s  %s\n' "${ARTIFACT_DIGEST#sha256:}" "$PACKAGE" | sha256sum --check
+          asset="mandeye-multisensor-${GITHUB_REF_NAME#v}-bookworm-arm64.deb"
+          mv -- "$PACKAGE" "$asset"
+          sha256sum "$asset" > SHA256SUMS
+          printf 'RELEASE_ASSET=%s\n' "$asset" >> "$GITHUB_ENV"
+      - name: Publish package and release notes
+        working-directory: ${{ runner.temp }}/release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ needs.build.outputs.release_commit }}
+        run: |
+          remote_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)
+          test "$remote_commit" = "$RELEASE_COMMIT"
+          gh release create "$GITHUB_REF_NAME" "$RELEASE_ASSET" SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
 
   result:
     needs: [building, build]

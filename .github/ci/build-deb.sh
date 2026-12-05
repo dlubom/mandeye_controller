@@ -10,13 +10,22 @@ test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 cmake -S . -B /tmp/build -DCMAKE_BUILD_TYPE=Release -DMANDEYE_USE_LIBCAMERA=ON
 cmake --build /tmp/build --parallel "$(nproc)"
 ctest --test-dir /tmp/build --output-on-failure
-# Give uploads of the same Git revision distinct Debian revisions. Local
-# CPack builds keep their source-derived version.
-release="${GITHUB_RUN_ID:?}.${GITHUB_RUN_ATTEMPT:?}"
+# Test uploads from the same commit keep distinct Debian revisions.
+revision="${GITHUB_RUN_ID:?}.${GITHUB_RUN_ATTEMPT:?}"
+version_args=()
+if [[ -n "${RELEASE_VERSION:-}" ]]; then
+    # Stable builds must upgrade the field packages already shipped as +git.
+    revision=1
+    version_args=(-D "CPACK_DEBIAN_PACKAGE_VERSION=${RELEASE_VERSION}+release")
+fi
 cpack --config /tmp/build/CPackConfig.cmake -G DEB -B /packages \
-    -D "CPACK_PACKAGE_FILE_NAME=${PACKAGE%.deb}" -D "CPACK_DEBIAN_PACKAGE_RELEASE=$release"
+    -D "CPACK_PACKAGE_FILE_NAME=${PACKAGE%.deb}" -D "CPACK_DEBIAN_PACKAGE_RELEASE=$revision" "${version_args[@]}"
 version=$(dpkg-deb -f "/packages/$PACKAGE" Version)
-test "${version##*-}" = "$release"
+test "${version##*-}" = "$revision"
+if [[ -n "${RELEASE_VERSION:-}" ]]; then
+    test "$version" = "${RELEASE_VERSION}+release-$revision"
+    dpkg --compare-versions "$version" gt "${RELEASE_VERSION}+git9999999999.ffffffffffff-1.1"
+fi
 dpkg-deb -f "/packages/$PACKAGE" Package Version Architecture Depends Recommends
 test "$(dpkg-deb -f "/packages/$PACKAGE" Package)" = mandeye-multisensor
 test "$(dpkg-deb -f "/packages/$PACKAGE" Architecture)" = arm64
