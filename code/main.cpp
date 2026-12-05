@@ -4,6 +4,7 @@
 #include <ostream>
 #include <stdint.h>
 #include <thread>
+#include <tuple>
 
 #include "save_data.h"
 #include "save_laz.h"
@@ -21,12 +22,12 @@
 #include <iostream>
 #include <string>
 
-#include "hardware_config/mandeye.h"
+#include "hardware_config/device_config.h"
 #include <chrono>
 #include <tracy/Tracy.hpp>
 
 #define MANDEYE_LIVOX_LISTEN_IP "192.168.1.5"
-#define MANDEYE_LIDAR_SKD "LIVOX_SDK2"
+#define DEFAULT_LIDAR_SDK "LIVOX_SDK2"
 #define MANDEYE_REPO "/media/usb/"
 #define MANDEYE_GPIO_SIM false
 #define SERVER_PORT 8003
@@ -41,20 +42,22 @@ namespace mandeye
 {
 std::atomic<bool> isRunning{true};
 std::atomic<bool> isLidarError{false};
-std::mutex lidarClientPtrLock;
 std::shared_ptr<BaseLidarClient> lidarClientPtr;
 std::shared_ptr<GNSSClient> gnssClientPtr;
 
 std::shared_ptr<FileSystemClient> fileSystemClientPtr;
 std::shared_ptr<Publisher> publisherPtr;
-mandeye::LazStats lastFileSaveStats; // updated by savePointcloudData return value
-double usbWriteSpeed10Mb = 0.0;
-double usbWriteSpeed1Mb = 0.0;
+std::mutex lastSaveMutex;
+mandeye::LazStats lastFileSaveStats;
+std::string lastSaveError;
+std::mutex gestureMutex;
+std::atomic<double> usbWriteSpeed10Mb = 0.0;
+std::atomic<double> usbWriteSpeed1Mb = 0.0;
 
 bool disableBuzzer = false;
 std::string lidarSDKToUse;
-nlohmann::json configJson;
-mandeye::States app_state{mandeye::States::WAIT_FOR_RESOURCES};
+hardware::DeviceConfig device;
+std::atomic<mandeye::States> app_state{mandeye::States::WAIT_FOR_RESOURCES};
 
 using json = nlohmann::json;
 
@@ -100,17 +103,18 @@ MemInfo readMemInfo()
 	return info;
 }
 
-std::string produceReport(bool reportUSB = true)
+std::string produceReport(bool reportUSB = true, const LazStats* saving = nullptr)
 {
 	json j;
 	j["name"] = "Mandeye";
 	j["hash"] = GIT_HASH;
 	j["version"] = MANDEYE_VERSION;
-	j["hardware"] = MANDEYE_HARDWARE_HEADER;
+	j["hardware"] = device.name;
+	j["device_config_path"] = device.path;
+	j["device_config"] = device.document;
 	j["arch"] = SYSTEM_ARCH;
 	j["lidar_sdk"] = lidarSDKToUse;
 	j["buzzer"] = !disableBuzzer;
-	j["state"] = StatesToString.at(app_state);
 
 	j["cpu_temp_c"] = readCpuTemperature();
 	const auto mem = readMemInfo();
@@ -148,7 +152,12 @@ std::string produceReport(bool reportUSB = true)
 		j["gnss"] = {};
 	}
 
-	j["lastLazStatus"] = lastFileSaveStats.produceStatus();
+	{
+		std::lock_guard<std::mutex> lock(lastSaveMutex);
+		j["state"] = StatesToString.at(app_state);
+		j["lastLazStatus"] = (saving ? *saving : lastFileSaveStats).produceStatus();
+		j["lastSaveError"] = lastSaveError;
+	}
 
 	std::ostringstream s;
 	s << std::setw(4) << j;
@@ -157,6 +166,7 @@ std::string produceReport(bool reportUSB = true)
 
 bool StartScan()
 {
+	std::lock_guard<std::mutex> lock(gestureMutex);
 	if(app_state == States::IDLE || app_state == States::STOPPED)
 	{
 		app_state = States::STARTING_SCAN;
@@ -166,6 +176,7 @@ bool StartScan()
 }
 bool StopScan()
 {
+	std::lock_guard<std::mutex> lock(gestureMutex);
 	if(app_state == States::SCANNING)
 	{
 		app_state = States::STOPPING;
@@ -178,6 +189,7 @@ using namespace std::chrono_literals;
 
 bool TriggerStopScan()
 {
+	std::lock_guard<std::mutex> lock(gestureMutex);
 	if(app_state == States::IDLE || app_state == States::STOPPED)
 	{
 		app_state = States::STARTING_STOP_SCAN;
@@ -193,6 +205,7 @@ std::chrono::steady_clock::time_point stoppingStage2StartDeadlineChangeLed;
 
 bool TriggerContinousScanning()
 {
+	std::lock_guard<std::mutex> lock(gestureMutex);
 	if(app_state == States::IDLE || app_state == States::STOPPED)
 	{
 
@@ -207,10 +220,11 @@ bool TriggerContinousScanning()
 	}
 	else if(app_state == States::SCANNING)
 	{
-#ifdef MANDEYE_COUNTINOUS_SCANNING_STOP_1_CLICK
-		app_state = States::STOPPING;
-		return true;
-#endif //MANDEYE_COUNTINOUS_SCANNING_STOP_1_CLICK
+		if(device.operation.stopPresses == 1)
+		{
+			app_state = States::STOPPING;
+			return true;
+		}
 		app_state = States::STOPPING_STAGE_1;
 		//stoppingStage1Start = std::chrono::steady_clock::now();
 		stoppingStage1StartDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(2000);
@@ -248,16 +262,49 @@ bool TriggerContinousScanning()
 	return false;
 }
 
-void saveStatusData(const std::string& directory, int chunk)
+void stopLogging()
 {
-	using namespace std::chrono_literals;
-	char statusName[256];
-	snprintf(statusName, 256, "status%04d.json", chunk);
-	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(statusName);
-	std::cout << "Savig status to " << lidarFilePath << std::endl;
-	std::ofstream lidarStream(lidarFilePath);
-	lidarStream << produceReport(false);
-	system("sync");
+	lidarClientPtr->stopLog();
+	if(gnssClientPtr)
+		gnssClientPtr->stopLog();
+}
+
+ScanChunk retrieveChunk(bool finishing)
+{
+	ScanChunk data;
+	std::tie(data.points, data.imu) = lidarClientPtr->retrieveData();
+	if(gnssClientPtr)
+	{
+		data.gnss = gnssClientPtr->retrieveData();
+		if(!finishing)
+			data.gnssRaw = gnssClientPtr->retrieveRawData();
+	}
+	if(finishing)
+		stopLogging();
+	data.lidars = lidarClientPtr->getSerialNumberToLidarIdMapping();
+	return data;
+}
+
+bool saveChunk(const ScanChunk& data, const std::string& directory, int chunk)
+{
+	try
+	{
+		auto stats = saveScanData(data, directory, chunk, [](const LazStats& stats) { return produceReport(false, &stats); });
+		std::lock_guard<std::mutex> lock(lastSaveMutex);
+		lastFileSaveStats = std::move(stats);
+	}
+	catch(const std::exception& e)
+	{
+		std::scoped_lock lock(gestureMutex, lastSaveMutex);
+		lastSaveError = e.what();
+		lastFileSaveStats = LazStats{};
+		app_state = States::USB_IO_ERROR;
+		std::cerr << "Scan write failed: " << lastSaveError << std::endl;
+		return false;
+	}
+	if(device.operation.beepOnLaz && !disableBuzzer)
+		gpioClientPtr->beep({50, 100, 50, 100});
+	return true;
 }
 
 void stateWatcher()
@@ -269,8 +316,7 @@ void stateWatcher()
 	States oldState = States::IDLE;
 	std::string continousScanDirectory;
 	std::string stopScanDirectory;
-	int chunksInExperimentCS{0};
-	int chunksInExperimentSS{0};
+	int chunkNumber{0};
 
 	int id_manifest = 0;
 	if(stopScanDirectory.empty() && fileSystemClientPtr)
@@ -289,16 +335,15 @@ void stateWatcher()
 	{
 		app_state = States::USB_IO_ERROR;
 	}
-	if(fileSystemClientPtr)
+	if(fileSystemClientPtr && device.operation.benchmarkUsb)
 	{
-#ifdef MANDEYE_BENCHMARK_WRITE_SPEED
 		std::cout << "Benchmarking write speed" << std::endl;
 		mandeye::usbWriteSpeed10Mb = fileSystemClientPtr->BenchmarkWriteSpeed("benchmark10.bin", 10);
 		mandeye::usbWriteSpeed1Mb = fileSystemClientPtr->BenchmarkWriteSpeed("benchmark1.bin", 1);
 		std::cout << "Benchmarking write speed done" << std::endl;
-#endif
 	}
 
+	unsigned usbErrorObservations = 0;
 	while(isRunning)
 	{
 		if(mandeye::publisherPtr)
@@ -311,8 +356,6 @@ void stateWatcher()
 		}
 		oldState = app_state;
 
-		// call configured callback
-		hardware::ReportState(app_state);
 		if(app_state == States::LIDAR_ERROR)
 		{
 			if(mandeye::gpioClientPtr)
@@ -334,6 +377,11 @@ void stateWatcher()
 		}
 		if(app_state == States::USB_IO_ERROR)
 		{
+			if(device.operation.restartOnUsbError && ++usbErrorObservations >= 3)
+			{
+				std::cerr << "USB_IO_ERROR on three observations; restarting controller" << std::endl;
+				std::_Exit(EXIT_FAILURE);
+			}
 			if(mandeye::gpioClientPtr)
 			{
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
@@ -359,14 +407,11 @@ void stateWatcher()
 			}
 			std::this_thread::sleep_for(100ms);
 
-			std::lock_guard<std::mutex> l2(gpioClientPtrLock);
-
 			// check for data flow
 			bool isLidarDatFlow = false;
 			for(int i = 0; i < 60; i++)
 			{
 				std::this_thread::sleep_for(1000ms);
-				std::lock_guard<std::mutex> l1(lidarClientPtrLock);
 				if(lidarClientPtr && lidarClientPtr->isDataFlowing())
 				{
 					isLidarDatFlow = true;
@@ -379,13 +424,12 @@ void stateWatcher()
 				isLidarError.store(true);
 			}
 			// check if lidar
-			if(hardware::WaitForLidarSync)
+			if(device.operation.waitForLidarSync)
 			{
 				bool isLidarSynced = false;
 				for(int i = 0; i < 60; i++)
 				{
 					std::this_thread::sleep_for(1000ms);
-					std::lock_guard<std::mutex> l(lidarClientPtrLock);
 					if(lidarClientPtr && lidarClientPtr->isSynced())
 					{
 						isLidarSynced = true;
@@ -401,7 +445,8 @@ void stateWatcher()
 
 			if(mandeye::gpioClientPtr && mandeye::fileSystemClientPtr)
 			{
-				app_state = States::IDLE;
+				// Consume autostart once, on the initial transition out of WAIT_FOR_RESOURCES.
+				app_state = device.operation.autostartRecording && !isLidarError ? States::STARTING_SCAN : States::IDLE;
 				// play hello beep
 				if(!disableBuzzer)
 				{
@@ -426,10 +471,6 @@ void stateWatcher()
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
 			}
 			std::this_thread::sleep_for(100ms);
-			if(hardware::Autostart && !isLidarError)
-			{
-				app_state = States::STARTING_SCAN;
-			}
 		}
 		else if(app_state == States::STARTING_SCAN)
 		{
@@ -495,132 +536,85 @@ void stateWatcher()
 
 				chunkStart = std::chrono::steady_clock::now();
 
-				auto [lidarBuffer, imuBuffer] = lidarClientPtr->retrieveData();
-				std::deque<std::string> gnssBuffer;
-				std::deque<std::string> gnssRawBuffer;
-
-				if(gnssClientPtr)
-				{
-					gnssBuffer = gnssClientPtr->retrieveData();
-					gnssRawBuffer = gnssClientPtr->retrieveRawData();
-				}
-				if(continousScanDirectory == "")
-				{
-					app_state = States::USB_IO_ERROR;
-				}
+				if(saveChunk(retrieveChunk(false), continousScanDirectory, chunkNumber))
+					++chunkNumber;
 				else
+					stopLogging();
+				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
+			}
+
+			{
+				std::lock_guard<std::mutex> lock(gestureMutex);
+				if(app_state == States::STOPPING_STAGE_1)
 				{
-					auto [fn, saveStats] = savePointcloudData(lidarBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-					if(saveStats)
-						lastFileSaveStats = *saveStats;
-					saveImuData(imuBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-					saveStatusData(continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-					auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
-					saveLidarList(lidarList, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-					if(gnssClientPtr)
+					std::cout << "app_state == States::STOPPING_STAGE_1" << std::endl;
+
+					const auto now = std::chrono::steady_clock::now();
+
+					if(now > stoppingStage1StartDeadlineChangeLed)
 					{
-						saveGnssData(gnssBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-						saveGnssRawData(gnssRawBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
+						static bool led_1 = true;
+
+						mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, led_1);
+
+						led_1 = !led_1;
+
+						stoppingStage1StartDeadlineChangeLed = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
 					}
 
-					mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
-					chunksInExperimentCS++;
+					if(now > stoppingStage1StartDeadline)
+					{
+						app_state = States::SCANNING;
+					}
+				}
+
+				if(app_state == States::STOPPING_STAGE_2)
+				{
+					std::cout << "app_state == States::STOPPING_STAGE_2" << std::endl;
+
+					const auto now = std::chrono::steady_clock::now();
+
+					if(now > stoppingStage2StartDeadlineChangeLed)
+					{
+						static bool led_2 = true;
+
+						mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, led_2);
+
+						led_2 = !led_2;
+
+						stoppingStage2StartDeadlineChangeLed = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
+					}
+
+					if(now > stoppingStage2StartDeadline)
+					{
+						app_state = States::SCANNING;
+					}
 				}
 			}
-
-			if(app_state == States::STOPPING_STAGE_1)
-			{
-				std::cout << "app_state == States::STOPPING_STAGE_1" << std::endl;
-
-				const auto now = std::chrono::steady_clock::now();
-
-				if(now > stoppingStage1StartDeadlineChangeLed)
-				{
-					static bool led_1 = true;
-
-					mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, led_1);
-
-					led_1 = !led_1;
-
-					stoppingStage1StartDeadlineChangeLed = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
-				}
-
-				if(now > stoppingStage1StartDeadline)
-				{
-					app_state = States::SCANNING;
-				}
-			}
-
-			if(app_state == States::STOPPING_STAGE_2)
-			{
-				std::cout << "app_state == States::STOPPING_STAGE_2" << std::endl;
-
-				const auto now = std::chrono::steady_clock::now();
-
-				if(now > stoppingStage2StartDeadlineChangeLed)
-				{
-					static bool led_2 = true;
-
-					mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, led_2);
-
-					led_2 = !led_2;
-
-					stoppingStage2StartDeadlineChangeLed = std::chrono::steady_clock::now() + std::chrono::milliseconds(250);
-				}
-
-				if(now > stoppingStage2StartDeadline)
-				{
-					app_state = States::SCANNING;
-				}
-			}
-
 			std::this_thread::sleep_for(20ms);
 		}
-		else if(app_state == States::STOPPING)
+		else if(app_state == States::STOPPING || app_state == States::STOPING_STOP_SCAN)
 		{
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
+			const bool stationary = app_state == States::STOPING_STOP_SCAN;
 			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
-
-			auto [lidarBuffer, imuBuffer] = lidarClientPtr->retrieveData();
-			std::deque<std::string> gnssData;
-			lidarClientPtr->stopLog();
-			if(gnssClientPtr)
+			auto data = retrieveChunk(true);
+			if(!stationary)
 			{
-				gnssData = gnssClientPtr->retrieveData();
-				gnssClientPtr->stopLog();
-			}
-
-			for(int i = 0; i < 20; i++)
-			{
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
-				std::this_thread::sleep_for(50ms);
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
-				std::this_thread::sleep_for(50ms);
-			}
-
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
-
-			if(continousScanDirectory.empty())
-			{
-				app_state = States::USB_IO_ERROR;
-			}
-			else
-			{
-				auto [fn, saveStats] = savePointcloudData(lidarBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				if(saveStats)
-					lastFileSaveStats = *saveStats;
-				saveImuData(imuBuffer, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				saveStatusData(continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
-				saveLidarList(lidarList, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-
-				if(gnssClientPtr)
+				for(int i = 0; i < 20; i++)
 				{
-					saveGnssData(gnssData, continousScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
+					mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
+					std::this_thread::sleep_for(50ms);
+					mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
+					std::this_thread::sleep_for(50ms);
 				}
-				chunksInExperimentCS++;
+				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
+			}
+			const auto& directory = stationary ? stopScanDirectory : continousScanDirectory;
+			if(saveChunk(data, directory, chunkNumber))
+			{
+				++chunkNumber;
 				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
+				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
 				app_state = States::IDLE;
 			}
 		}
@@ -682,50 +676,6 @@ void stateWatcher()
 				app_state = States::STOPING_STOP_SCAN;
 			}
 		}
-		else if(app_state == States::STOPING_STOP_SCAN)
-		{
-			if(gpioClientPtr)
-			{
-				mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
-			}
-			auto [lidarBuffer, imuBuffer] = lidarClientPtr->retrieveData();
-			std::deque<std::string> gnssData;
-			lidarClientPtr->stopLog();
-			if(gnssClientPtr)
-			{
-				gnssData = gnssClientPtr->retrieveData();
-				gnssClientPtr->stopLog();
-			}
-			if(stopScanDirectory.empty())
-			{
-				app_state = States::USB_IO_ERROR;
-			}
-			else
-			{
-				auto [fn, saveStats] = savePointcloudData(lidarBuffer, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				if(saveStats)
-					lastFileSaveStats = *saveStats;
-				saveImuData(imuBuffer, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				saveStatusData(stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-
-				auto lidarList = lidarClientPtr->getSerialNumberToLidarIdMapping();
-				saveLidarList(lidarList, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-
-				if(gnssClientPtr)
-				{
-					saveGnssData(gnssData, stopScanDirectory, chunksInExperimentCS + chunksInExperimentSS);
-				}
-				chunksInExperimentSS++;
-
-				if(gpioClientPtr)
-				{
-					mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
-					mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
-				}
-
-				app_state = States::IDLE;
-			}
-		}
 	}
 }
 } // namespace mandeye
@@ -757,9 +707,8 @@ bool getEnvBool(const std::string& env, bool def)
 }
 } // namespace utils
 
-#ifdef PISTACHE_SERVER
-#	include "web_page.h"
-#	include <pistache/endpoint.h>
+#include "web_page.h"
+#include <pistache/endpoint.h>
 using namespace Pistache;
 
 struct PistacheServerHandler : public Http::Handler
@@ -805,109 +754,84 @@ struct PistacheServerHandler : public Http::Handler
 		writer.send(Http::Code::Ok, gINDEX_HTMData);
 	}
 };
-#endif
 
 int main(int argc, char** argv)
+try
 {
-
-	std::cout << "program: " << argv[0] << " " << MANDEYE_VERSION << " " << MANDEYE_HARDWARE_HEADER << std::endl;
-	Address addr(Ipv4::any(), SERVER_PORT);
-
-	mandeye::disableBuzzer = utils::getEnvBool("MANDEYE_DISABLE_BUZZER", false);
-	mandeye::lidarSDKToUse = utils::getEnvString("MANDEYE_LIDAR_SDK", MANDEYE_LIDAR_SKD);
-
-	std::cout << "Buzzer is " << (mandeye::disableBuzzer ? "disabled" : "enabled") << std::endl;
-	std::cout << "Lidar SDK to use (from  MANDEYE_LIDAR_SDK env): " << mandeye::lidarSDKToUse << std::endl;
-
-	auto server = std::make_shared<Http::Endpoint>(addr);
-	std::thread http_thread1([&]() {
-		auto opts = Http::Endpoint::options().threads(1).flags(Tcp::Options::ReuseAddr);
-		server->init(opts);
-		server->setHandler(Http::make_handler<PistacheServerHandler>());
-		server->serve();
-	});
-
-	mandeye::fileSystemClientPtr = std::make_shared<mandeye::FileSystemClient>(utils::getEnvString("MANDEYE_REPO", MANDEYE_REPO));
-	mandeye::configJson = mandeye::fileSystemClientPtr->GetConfig();
-	if(mandeye::configJson.is_object() && mandeye::configJson.contains("lidar_sdk"))
+	using namespace std::chrono_literals;
+	const bool validate = argc >= 2 && std::string(argv[1]) == "--validate-config";
+	if(argc > 3 || (argc > 1 && !validate))
+		throw std::runtime_error("Usage: control_program [--validate-config [PATH]]");
+	mandeye::device = hardware::readDeviceConfig(argc == 3 ? argv[2] : hardware::DeviceConfigPath);
+	if(validate)
 	{
-		mandeye::lidarSDKToUse = mandeye::configJson["lidar_sdk"].get<std::string>();
+		std::cout << mandeye::device.document.dump(2) << std::endl;
+		return 0;
 	}
-	std::cout << "Lidar SDK to use from config: " << mandeye::lidarSDKToUse << std::endl;
 
-	std::thread thLivox([&]() {
-		{
-			std::lock_guard<std::mutex> l1(mandeye::lidarClientPtrLock);
-			mandeye::lidarClientPtr = mandeye::createLidarClient(mandeye::lidarSDKToUse, mandeye::configJson);
-		}
-		if(!mandeye::lidarClientPtr->startListener(utils::getEnvString("MANDEYE_LIVOX_LISTEN_IP", MANDEYE_LIVOX_LISTEN_IP)))
-		{
-			mandeye::isLidarError.store(true);
-		}
+	std::cout << "program: " << argv[0] << " " << MANDEYE_VERSION << " " << GIT_HASH << " " << mandeye::device.name << std::endl;
+	mandeye::disableBuzzer = utils::getEnvBool("MANDEYE_DISABLE_BUZZER", false) || !mandeye::device.leds.count(hardware::LED::BUZZER);
+	mandeye::fileSystemClientPtr = std::make_shared<mandeye::FileSystemClient>(utils::getEnvString("MANDEYE_REPO", MANDEYE_REPO));
+	const auto acquisition = mandeye::fileSystemClientPtr->GetConfig();
+	mandeye::lidarSDKToUse = utils::getEnvString("MANDEYE_LIDAR_SDK", DEFAULT_LIDAR_SDK);
+	if(acquisition.contains("lidar_sdk"))
+	{
+		if(!acquisition.at("lidar_sdk").is_string())
+			throw std::runtime_error("mandeye_config.json: /lidar_sdk: expected a string");
+		mandeye::lidarSDKToUse = acquisition.at("lidar_sdk").get<std::string>();
+	}
+	std::cout << "Lidar SDK: " << mandeye::lidarSDKToUse << std::endl;
+	mandeye::lidarClientPtr = mandeye::createLidarClient(mandeye::lidarSDKToUse, acquisition);
+	if(!mandeye::lidarClientPtr)
+		throw std::runtime_error("Could not create " + mandeye::lidarSDKToUse + " lidar client");
+	const bool sim = utils::getEnvBool("MANDEYE_GPIO_SIM", MANDEYE_GPIO_SIM);
+	mandeye::gpioClientPtr = std::make_shared<mandeye::GpioClient>(mandeye::device, sim);
+	if(!mandeye::lidarClientPtr->startListener(utils::getEnvString("MANDEYE_LIVOX_LISTEN_IP", MANDEYE_LIVOX_LISTEN_IP)))
+		mandeye::isLidarError.store(true);
 
-		// intialize in this thread to prevent initialization fiasco
-		const std::string portName = hardware::GetGNSSPort();
-		const auto baud = hardware::GetGNSSBaudrate();
-		if(!portName.empty())
-		{
-			mandeye::gnssClientPtr = std::make_shared<mandeye::GNSSClient>();
-			mandeye::gnssClientPtr->SetTimeStampProvider(mandeye::lidarClientPtr);
-			mandeye::gnssClientPtr->startListener(portName, baud);
+	if(mandeye::device.gnss)
+	{
+		const auto& gnss = *mandeye::device.gnss;
+		mandeye::gnssClientPtr = std::make_shared<mandeye::GNSSClient>();
+		mandeye::gnssClientPtr->SetTimeStampProvider(mandeye::lidarClientPtr);
+		mandeye::gnssClientPtr->setDataCallback([](const minmea_sentence_gga& gga) {
+			if(gga.fix_quality > 0 && gga.satellites_tracked > 5 && !mandeye::disableBuzzer)
+				mandeye::gpioClientPtr->beep({10});
+		});
+		mandeye::gnssClientPtr->startListener(gnss.uart, static_cast<LibSerial::BaudRate>(hardware::serialSpeed(gnss.baud)));
+	}
+	mandeye::publisherPtr = std::make_shared<mandeye::Publisher>(mandeye::lidarClientPtr);
 
-			// set callback
-			mandeye::gnssClientPtr->setDataCallback([&](const minmea_sentence_gga& gga) {
-				if(mandeye::gpioClientPtr && gga.fix_quality > 0 && gga.satellites_tracked > 5 &&
-				   !mandeye::disableBuzzer) // if any fix quality is available
-				{
-					std::lock_guard<std::mutex> l2(mandeye::gpioClientPtrLock);
-					mandeye::gpioClientPtr->setLed(hardware::LED::BUZZER, true);
-					std::this_thread::sleep_for(std::chrono::milliseconds(10));
-					mandeye::gpioClientPtr->setLed(hardware::LED::BUZZER, false);
-				}
-			});
+	for(int i = 0; i < 3; i++)
+	{
+		for(auto led : {hardware::LED::LED_GPIO_STOP_SCAN, hardware::LED::LED_GPIO_CONTINOUS_SCANNING, hardware::LED::LED_GPIO_COPY_DATA})
+		{
+			mandeye::gpioClientPtr->setLed(led, true);
+			std::this_thread::sleep_for(100ms);
+			mandeye::gpioClientPtr->setLed(led, false);
+			std::this_thread::sleep_for(100ms);
 		}
-		// start zeromq publisher
-		mandeye::publisherPtr = std::make_shared<mandeye::Publisher>();
-		mandeye::publisherPtr->SetTimeStampProvider(mandeye::lidarClientPtr);
+	}
+	mandeye::gpioClientPtr->addButtonCallback(hardware::BUTTON::BUTTON_STOP_SCAN, "BUTTON_STOP_SCAN", mandeye::TriggerStopScan);
+	mandeye::gpioClientPtr->addButtonCallback(
+		hardware::BUTTON::BUTTON_CONTINOUS_SCANNING, "BUTTON_CONTINOUS_SCANNING", mandeye::TriggerContinousScanning);
+
+	Address addr(Ipv4::any(), SERVER_PORT);
+	Http::Endpoint server(addr);
+	server.init(Http::Endpoint::options().threads(1).flags(Tcp::Options::ReuseAddr));
+	server.setHandler(Http::make_handler<PistacheServerHandler>());
+	server.serveThreaded();
+	std::thread thStateMachine(mandeye::stateWatcher);
+#ifdef TRACY_ENABLE
+	std::thread thProfile([]() {
 		while(mandeye::isRunning)
 		{
-			std::this_thread::sleep_for(std::chrono::milliseconds(100));
-			auto bufferSize = mandeye::lidarClientPtr->GetBufferSize();
+			std::this_thread::sleep_for(100ms);
+			const auto bufferSize = mandeye::lidarClientPtr->GetBufferSize();
 			TracyPlot("bufferSize", double(bufferSize) / 1e6);
 		}
 	});
-
-	std::thread thStateMachine([&]() { mandeye::stateWatcher(); });
-
-	std::thread thGpio([&]() {
-		std::lock_guard<std::mutex> l2(mandeye::gpioClientPtrLock);
-		using namespace std::chrono_literals;
-		const bool simMode = utils::getEnvBool("MANDEYE_GPIO_SIM", MANDEYE_GPIO_SIM);
-
-		std::cout << "MANDEYE_GPIO_SIM : " << simMode << std::endl;
-		mandeye::gpioClientPtr = std::make_shared<mandeye::GpioClient>(simMode);
-		for(int i = 0; i < 3; i++)
-		{
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, true);
-			std::this_thread::sleep_for(100ms);
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_STOP_SCAN, false);
-			std::this_thread::sleep_for(100ms);
-
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, true);
-			std::this_thread::sleep_for(100ms);
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_CONTINOUS_SCANNING, false);
-			std::this_thread::sleep_for(100ms);
-
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, true);
-			std::this_thread::sleep_for(100ms);
-			mandeye::gpioClientPtr->setLed(hardware::LED::LED_GPIO_COPY_DATA, false);
-			std::this_thread::sleep_for(100ms);
-		}
-		std::cout << "GPIO Init done" << std::endl;
-		mandeye::gpioClientPtr->addButtonCallback(hardware::BUTTON::BUTTON_STOP_SCAN, "BUTTON_STOP_SCAN", [&]() { mandeye::TriggerStopScan(); });
-		mandeye::gpioClientPtr->addButtonCallback(
-			hardware::BUTTON::BUTTON_CONTINOUS_SCANNING, "BUTTON_CONTINOUS_SCANNING", [&]() { mandeye::TriggerContinousScanning(); });
-	});
+#endif
 
 	while(mandeye::isRunning)
 	{
@@ -936,16 +860,15 @@ int main(int argc, char** argv)
 		}
 	}
 
-	server->shutdown();
-	http_thread1.join();
-	std::cout << "joining thStateMachine" << std::endl;
+	server.shutdown();
 	thStateMachine.join();
-
-	std::cout << "joining thLivox" << std::endl;
-	thLivox.join();
-
-	std::cout << "joining thGpio" << std::endl;
-	thGpio.join();
-	std::cout << "Done" << std::endl;
+#ifdef TRACY_ENABLE
+	thProfile.join();
+#endif
 	return 0;
+}
+catch(const std::exception& e)
+{
+	std::cerr << e.what() << std::endl;
+	return 1;
 }

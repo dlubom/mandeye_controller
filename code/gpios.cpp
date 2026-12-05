@@ -1,5 +1,5 @@
-#include "hardware_config/mandeye.h"
-#include <fstream>
+#include <cerrno>
+#include <cstring>
 #include <gpiod.h>
 #include <gpios.h>
 #include <iostream>
@@ -23,138 +23,89 @@ bool GpioClient::ButtonData::GetButtonState(const GpioClient::ButtonData& button
 		return rawButtonState == 1;
 	}
 }
-void GpioClient::ButtonData::CallUserCallbacks()
-{
-	for(auto& [name, callback] : m_callbacks)
-	{
-		callback();
-	}
-}
-
-GpioClient::GpioClient(bool sim)
+GpioClient::GpioClient(const DeviceConfig& device, bool sim)
 	: m_useSimulatedGPIO(sim)
 {
-
-	using namespace GPIO;
-	for(auto& [id, name] : ButtonToName)
+	// Closing the chip also releases its lines if a later request fails.
+	std::unique_ptr<gpiod_chip, decltype(&gpiod_chip_close)> chip(nullptr, gpiod_chip_close);
+	if(!sim && (!device.leds.empty() || !device.buttons.empty()))
 	{
-		m_buttons[id].m_name = name;
+		std::cout << "Opening GPIO chip " << device.gpiochip << std::endl;
+		chip.reset(gpiod_chip_open(device.gpiochip.c_str()));
+		if(!chip)
+			throw std::runtime_error(device.gpiochip + ": " + std::strerror(errno));
 	}
-	for(auto& [led, name] : LedToName)
+	auto lineError = [&](const std::string& role, int gpio) {
+		return std::runtime_error(device.gpiochip + " GPIO " + std::to_string(gpio) + " (" + role + "): " + std::strerror(errno));
+	};
+	for(const auto& [id, pin] : device.leds)
 	{
-		m_ledGpio[led].m_name = name;
-	}
-
-	if(!sim)
-	{
-		const auto& chipPath = hardware::GetGPIOChip();
-		std::cout << "Opening GPIO chip " << chipPath << std::endl;
-
-		m_chip = gpiod_chip_open(chipPath);
-		if(!m_chip)
+		const auto& name = LedToName.at(id);
+		auto& led = m_ledGpio[id];
+		led.m_name = name;
+		led.m_pin = pin;
+		if(chip)
 		{
-			std::cerr << "Error: Unable to open GPIO chip." << std::endl;
-			return;
-		}
-		std::lock_guard<std::mutex> lck{m_lock};
-
-		// initialize leds
-		for(auto& [led, name] : LedToName)
-		{
-			LedData& ledData = m_ledGpio[led];
-			ledData.m_name = name;
-			ledData.m_pin = hardware::GetLED(led);
-			if(ledData.m_pin == -1)
-			{
-				std::cerr << "No LED with id " << name << " in hardware config " << hardware::mandeyeHarwareType() << std::endl;
-			}
-			else
-			{
-				ledData.m_line = gpiod_chip_get_line(m_chip, ledData.m_pin);
-
-				if(!ledData.m_line)
-				{
-					std::cerr << "Failed to create line at pin " << ledData.m_pin << " of " << ledData.m_name << std::endl;
-					continue;
-				}
-				int ret = gpiod_line_request_output(ledData.m_line, ledData.m_name.c_str(), 0);
-				if(ret < 0)
-				{
-					std::cerr << "Failed to create line at pin " << ledData.m_pin << " of " << ledData.m_name << std::endl;
-					continue;
-				}
-			}
-		}
-		std::cout << "LEDs initialized" << std::endl;
-
-		for(auto& [button, name] : ButtonToName)
-		{
-			ButtonData& buttonData = m_buttons[button];
-			buttonData.m_pin = hardware::GetButton(button);
-			buttonData.m_pullMode = hardware::GetPULL(button);
-			if(buttonData.m_pin == -1)
-			{
-				std::cerr << "No button with id " << name << " in hardware config " << hardware::mandeyeHarwareType() << std::endl;
-			}
-			else
-			{
-				buttonData.m_line = gpiod_chip_get_line(m_chip, buttonData.m_pin);
-				if(!buttonData.m_line)
-				{
-					std::cerr << "Failed to create line at pin " << buttonData.m_pin << " of " << buttonData.m_name << std::endl;
-					continue;
-				}
-				int flags = 0;
-				if(buttonData.m_pullMode == GPIO::GPIO_PULL::UP)
-				{
-					flags = GPIOD_LINE_REQUEST_FLAG_BIAS_PULL_UP;
-				}
-				else
-				{
-					flags = GPIOD_LINE_REQUEST_FLAG_BIAS_PULL_DOWN;
-				}
-				int ret = gpiod_line_request_input_flags(buttonData.m_line, buttonData.m_name.c_str(), flags);
-				if(ret < 0)
-				{
-					std::cerr << "Failed to create line at pin " << buttonData.m_pin << " of " << buttonData.m_name << std::endl;
-					continue;
-				}
-			}
+			led.m_line = gpiod_chip_get_line(chip.get(), led.m_pin);
+			if(!led.m_line || gpiod_line_request_output(led.m_line, name.c_str(), 0) < 0)
+				throw lineError(name, led.m_pin);
 		}
 	}
+	for(const auto& [id, wiring] : device.buttons)
+	{
+		const auto& name = ButtonToName.at(id);
+		auto& button = m_buttons[id];
+		button.m_name = name;
+		button.m_pin = wiring.gpio;
+		button.m_pullMode = wiring.pull;
+		if(chip)
+		{
+			int flags = GPIOD_LINE_REQUEST_FLAG_BIAS_DISABLE;
+			if(button.m_pullMode == GPIO_PULL::UP)
+				flags = GPIOD_LINE_REQUEST_FLAG_BIAS_PULL_UP;
+			else if(button.m_pullMode == GPIO_PULL::DOWN)
+				flags = GPIOD_LINE_REQUEST_FLAG_BIAS_PULL_DOWN;
+			button.m_line = gpiod_chip_get_line(chip.get(), button.m_pin);
+			if(!button.m_line || gpiod_line_request_input_flags(button.m_line, name.c_str(), flags) < 0)
+				throw lineError(name, button.m_pin);
+		}
+	}
+	m_chip = chip.release();
 
 	for(auto& [buttonID, ButtonName] : ButtonToName)
 	{
-		{
-			addButtonCallback(buttonID, "DBG" + ButtonName, [this, name = ButtonName]() {
-				auto buzzerGPIO = m_ledGpio[LED::BUZZER];
-				setLed(buzzerGPIO, true);
-				std::this_thread::sleep_for(std::chrono::milliseconds(100));
-				setLed(buzzerGPIO, false);
-				std::cout << "Button :  " << name << std::endl;
-			});
-		}
-	};
+		addButtonCallback(buttonID, "DBG" + ButtonName, [this, name = ButtonName]() {
+			setLed(LED::BUZZER, true);
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+			setLed(LED::BUZZER, false);
+			std::cout << "Button :  " << name << std::endl;
+		});
+	}
 
 	m_gpioReadBackThread = std::thread([this]() {
 		while(m_running)
 		{
 			for(auto& [buttonID, buttonData] : m_buttons)
 			{
-				bool rawButtonState = ButtonData::GetButtonState(buttonData);
-				if(rawButtonState == true)
+				Callbacks callbacks;
 				{
-					buttonData.m_pressedTime++;
-					if(buttonData.m_pressedTime == buttonData.DEBOUNCE_TIME)
+					std::lock_guard<std::mutex> lock(m_lock);
+					if(ButtonData::GetButtonState(buttonData))
 					{
-						buttonData.m_pressed = true;
-						buttonData.CallUserCallbacks();
+						if(++buttonData.m_pressedTime == ButtonData::DEBOUNCE_TIME)
+						{
+							buttonData.m_pressed = true;
+							callbacks = buttonData.m_callbacks;
+						}
+					}
+					else
+					{
+						buttonData.m_pressed = false;
+						buttonData.m_pressedTime = 0;
 					}
 				}
-				else
-				{
-					buttonData.m_pressedTime = 0;
-				}
+				for(const auto& [name, callback] : callbacks)
+					callback();
 			}
 			std::this_thread::sleep_for(std::chrono::milliseconds(25));
 		}
@@ -193,14 +144,11 @@ nlohmann::json GpioClient::produceStatus()
 	std::lock_guard<std::mutex> lck{m_lock};
 	for(const auto& [ledid, ledname] : LedToName)
 	{
-		try
-		{
-			data["leds"][ledname] = m_ledGpio.at(ledid).m_state;
-		}
-		catch(const std::out_of_range& ex)
-		{
+		auto it = m_ledGpio.find(ledid);
+		if(it != m_ledGpio.end())
+			data["leds"][ledname] = it->second.m_state;
+		else
 			data["leds"][ledname] = "NA";
-		}
 	}
 
 	for(const auto& [buttonid, buttonname] : ButtonToName)
@@ -221,8 +169,9 @@ nlohmann::json GpioClient::produceStatus()
 
 void GpioClient::setLed(LED led, bool state)
 {
-	assert(m_ledGpio.find(led) != m_ledGpio.end());
-	setLed(m_ledGpio[led], state);
+	const auto it = m_ledGpio.find(led);
+	if(it != m_ledGpio.end())
+		setLed(it->second, state);
 }
 
 void GpioClient::setLed(LedData& led, bool state)
@@ -240,22 +189,17 @@ void GpioClient::addButtonCallback(hardware::BUTTON btn, const std::string& call
 	std::lock_guard<std::mutex> lck{m_lock};
 	auto it = m_buttons.find(btn);
 
-	if(it == m_buttons.end())
-	{
-		std::cerr << "No button with id " << (int)btn << std::endl;
-		return;
-	}
-	it->second.m_callbacks[callbackName] = callback;
+	if(it != m_buttons.end())
+		it->second.m_callbacks[callbackName] = callback;
 }
 
 void GpioClient::beep(const std::vector<int>& durations)
 {
-	//std::lock_guard<std::mutex> lck{m_lock};
-
-	if(!m_useSimulatedGPIO)
+	const auto buzzer = m_ledGpio.find(LED::BUZZER);
+	if(!m_useSimulatedGPIO && buzzer != m_ledGpio.end())
 	{
 		bool isOn = false;
-		auto& buzzerGpio = m_ledGpio[LED::BUZZER];
+		auto& buzzerGpio = buzzer->second;
 		for(auto& duration : durations)
 		{
 			const auto sleepDuration = std::chrono::milliseconds(duration);

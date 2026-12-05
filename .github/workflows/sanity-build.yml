@@ -7,7 +7,7 @@ on:
 
 jobs:
   sanity-build:
-    name: Sanity Build (${{ matrix.compiler.name }}, ${{ matrix.profile.name }})
+    name: Sanity Build (${{ matrix.compiler.name }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -19,13 +19,10 @@ jobs:
         compiler:
           - { name: gcc, cc: gcc, cxx: g++ }
           - { name: clang, cc: clang, cxx: clang++ }
-        profile:
-          - { name: rpi5, header: mandeye-standard-rpi5.h, libcamera: 'OFF' }
-          - { name: cm5, header: mandeye-direct-cm5.h, libcamera: 'OFF' }
     env:
       CC: ${{ matrix.compiler.cc }}
       CXX: ${{ matrix.compiler.cxx }}
-      BUILD_DIR: build-${{ matrix.compiler.name }}-${{ matrix.profile.name }}
+      BUILD_DIR: build-${{ matrix.compiler.name }}
 
     steps:
       - name: Install dependencies
@@ -46,14 +43,13 @@ jobs:
           submodules: true
 
       - name: Configure
-        env:
-          HARDWARE_HEADER: ${{ matrix.profile.header }}
-          USE_LIBCAMERA: ${{ matrix.profile.libcamera }}
         run: |
           cmake -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release \
-            -DMANDEYE_HARDWARE_HEADER="$HARDWARE_HEADER" \
-            -DMANDEYE_USE_LIBCAMERA="$USE_LIBCAMERA" \
+            -DMANDEYE_USE_LIBCAMERA=OFF \
             -DMANDEYE_STRICT_BUILD=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
       - name: Build
         run: cmake --build "$BUILD_DIR" --parallel "$(nproc)"
+
+      - name: Test
+        run: ctest --test-dir "$BUILD_DIR" --output-on-failure
