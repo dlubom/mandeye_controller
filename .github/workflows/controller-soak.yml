@@ -53,7 +53,8 @@ jobs:
           MODE: ${{ matrix.mode }}
           LSAN_OPTIONS: exitcode=23
         run: |
-          export LD_LIBRARY_PATH="$PWD/build-soak/lib"
+          export LD_LIBRARY_PATH="$PWD/build-soak/lib:$PWD/build-soak/3rd/LASzip/lib"
+          ldd "$PWD/build-soak/control_program" | grep liblsan
           /tmp/soak-venv/bin/python tests/controller-soak.py \
             --program "$PWD/build-soak/control_program" --mode "$MODE" \
             --seconds "$SCAN_SECONDS" --points-per-second 200000 --output soak-results

@@ -85,11 +85,14 @@ def verify_chunk(path, report, points_per_second, mode):
     with laspy.open(path) as cloud:
         assert cloud.header.are_points_compressed, path
         low, high, count = None, None, 0
+        first_time, last_time = float("inf"), float("-inf")
         for points in cloud.chunk_iterator(100_000):
             lo, hi = int(points.X.min()), int(points.X.max())
             low = lo if low is None else min(low, lo)
             high = hi if high is None else max(high, hi)
             count += len(points)
+            first_time = min(first_time, float(points.gps_time.min()))
+            last_time = max(last_time, float(points.gps_time.max()))
             if mode == "livox":
                 assert (points.intensity == 37).all(), f"unexpected Livox reflectivity in {path}"
                 assert lo >= 10_000 and hi <= 19_990, f"unexpected Livox X coordinate in {path}"
@@ -97,9 +100,11 @@ def verify_chunk(path, report, points_per_second, mode):
         assert low != high, f"constant X in {path}"
 
     if report["state"] == "SCANNING":
-        # A periodic chunk covers at least five seconds. Allow runner jitter and UDP loss.
+        # Compare with source time so a longer chunk cannot hide a slow producer.
         received = count * report["lastLazStatus"]["decimation_step"]
-        assert received >= points_per_second * 2.5, f"only {received} input points in a periodic chunk: {path}"
+        span = last_time - first_time
+        assert span >= 4, f"only {span:.2f} seconds of input in {path}"
+        assert received / span >= points_per_second * 0.8, f"only {received / span:.0f} input points/s in {path}"
 
     index = path.stem.removeprefix("lidar")
     imu = path.with_name(f"imu{index}.csv")
@@ -176,10 +181,10 @@ def exercise(controller, peer, repo, output, args, sdk):
                 last_chunk = now
                 if cycle == 1:
                     usage = sample(controller.pid, output, started, "AFTER_PERIODIC", next_chunk)
-                    continuous.append(usage["anon_kib"] + usage["swap_kib"])
+                    continuous.append(usage)
                 if now >= deadline:
                     break
-            assert now - last_chunk < 30, "no periodic chunk written in 30 seconds"
+            assert now - last_chunk < 20, "no periodic chunk written in 20 seconds"
 
         # Give the next buffer data even when the last periodic chunk completed at the deadline.
         time.sleep(0.5)
@@ -197,12 +202,15 @@ def exercise(controller, peer, repo, output, args, sdk):
     memory_growth = after["memory_kib"] - before["memory_kib"]
     window = min(5, len(continuous) // 2)
     assert window >= 2, f"too few periodic measurements for a trend: {continuous}"
-    continuous_growth = statistics.median(continuous[-window:]) - statistics.median(continuous[:window])
+    memory = [usage["anon_kib"] + usage["swap_kib"] for usage in continuous]
+    continuous_growth = statistics.median(memory[-window:]) - statistics.median(memory[:window])
     print(f"Validated {next_chunk} chunks. Memory growth: {continuous_growth} KiB continuously, {memory_growth} KiB after stopping.", flush=True)
     assert continuous_growth <= MAX_MEMORY_GROWTH_KIB, f"memory grew by {continuous_growth} KiB during continuous recording"
     assert memory_growth <= MAX_MEMORY_GROWTH_KIB, f"settled memory grew by {memory_growth} KiB: {idle}"
     for field in ("fds", "threads"):
-        assert after[field] <= before[field] + 1, f"settled {field} grew: {idle}"
+        assert max(usage[field] for usage in idle) <= before[field] + 1, f"settled {field} grew: {idle}"
+        counts = [usage[field] for usage in continuous]
+        assert statistics.median(counts[-window:]) <= statistics.median(counts[:window]) + 2, f"recording {field} grew: {counts}"
 
 
 def stop_process(process):

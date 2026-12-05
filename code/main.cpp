@@ -871,6 +871,8 @@ try
 }
 catch(const std::exception& e)
 {
+	if(mandeye::lidarClientPtr)
+		mandeye::lidarClientPtr->stopListener();
 	std::cerr << e.what() << std::endl;
 	return 1;
 }
