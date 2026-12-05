@@ -12,5 +12,4 @@ target_link_libraries(save_laz_test PRIVATE laszip)
 target_link_options(save_laz_test PRIVATE -fsanitize=leak)
 
 enable_testing()
-add_test(NAME save_laz_success COMMAND save_laz_test success)
-add_test(NAME save_laz_open_failure COMMAND save_laz_test open-failure)
+add_test(NAME save_laz COMMAND save_laz_test)

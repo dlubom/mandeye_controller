@@ -27,34 +27,25 @@ bool containsTestPoint(const std::filesystem::path& path)
 }
 } // namespace
 
-int main(int argc, char** argv)
+int main()
 {
-	if(argc != 2)
-		return 2;
-	const std::string mode = argv[1];
-	if(mode != "success" && mode != "open-failure")
-		return 2;
-
 	char directory[] = "save-laz-XXXXXX";
 	if(!mkdtemp(directory))
 		return 1;
+
 	const std::filesystem::path root(directory);
-	const auto path = (mode == "success" ? root : root / "missing") / "scan.laz";
+	const auto path = root / "scan.laz";
+	const auto missingPath = root / "missing" / "scan.laz";
 	auto points = std::make_shared<mandeye::LidarPointsBuffer>();
 	points->emplace_back().intensity = 37;
 	const auto stats = mandeye::saveLaz(path.string(), points);
-
-	bool passed;
-	if(mode == "success")
-	{
-		passed = stats && stats->m_pointsCount == 1 && containsTestPoint(path);
-	}
-	else
-	{
-		passed = !stats && !std::filesystem::exists(path);
-	}
+	const bool saved = stats && stats->m_pointsCount == 1 && containsTestPoint(path);
+	const bool rejected = !mandeye::saveLaz(missingPath.string(), points) && !std::filesystem::exists(missingPath);
 	std::filesystem::remove_all(root);
-	if(!passed)
-		std::cerr << "Unexpected saveLaz result for " << mode << '\n';
-	return passed ? 0 : 1;
+
+	if(!saved)
+		std::cerr << "Unexpected result for successful save\n";
+	if(!rejected)
+		std::cerr << "Unexpected result for failed open\n";
+	return saved && rejected ? 0 : 1;
 }

@@ -45,6 +45,13 @@ jobs:
         with:
           submodules: true
 
+      - name: Run saveLaz tests with LeakSanitizer
+        if: matrix.compiler.name == 'gcc' && matrix.profile.name == 'rpi5'
+        run: |
+          cmake -S tests/save_laz -B build-laz-test -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-laz-test --parallel
+          ctest --test-dir build-laz-test --output-on-failure
+
       - name: Configure
         env:
           HARDWARE_HEADER: ${{ matrix.profile.header }}
