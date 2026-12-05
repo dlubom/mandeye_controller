@@ -1,0 +1,70 @@
+name: Controller soak (Bookworm ARM64)
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: '37 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  soak:
+    if: github.event.action != 'labeled' || github.event.label.name == 'ci:long-soak'
+    name: Controller soak (${{ matrix.mode }})
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: debian:bookworm
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [butter, livox]
+    env:
+      SCAN_SECONDS: ${{ github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'ci:long-soak') && '180' || '3600' }}
+    steps:
+      - name: Install build and test dependencies
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends \
+            build-essential cmake git pkg-config ca-certificates python3-venv \
+            libserial-dev libgpiod-dev libzmq3-dev libboost-all-dev \
+            libpistache-dev rapidjson-dev nlohmann-json3-dev cppzmq-dev pps-tools
+          python3 -m venv /tmp/soak-venv
+          /tmp/soak-venv/bin/pip install --disable-pip-version-check 'laspy[lazrs]==2.6.1'
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+          persist-credentials: false
+
+      - name: Build controller with LeakSanitizer
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cmake -B build-soak -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DMANDEYE_USE_LIBCAMERA=OFF \
+            -DCMAKE_LIBRARY_OUTPUT_DIRECTORY="$PWD/build-soak/lib" \
+            -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=leak
+          cmake --build build-soak --target control_program --parallel "$(nproc)"
+
+      - name: Run recording and check resource usage
+        env:
+          MODE: ${{ matrix.mode }}
+          LSAN_OPTIONS: exitcode=23
+        run: |
+          export LD_LIBRARY_PATH="$PWD/build-soak/lib:$PWD/build-soak/3rd/LASzip/lib"
+          ldd "$PWD/build-soak/control_program" | grep liblsan
+          /tmp/soak-venv/bin/python tests/controller-soak.py \
+            --program "$PWD/build-soak/control_program" --mode "$MODE" \
+            --seconds "$SCAN_SECONDS" --points-per-second 200000 --output soak-results
+
+      - name: Upload resource measurements and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: controller-soak-${{ matrix.mode }}-attempt-${{ github.run_attempt }}
+          path: soak-results/
+          retention-days: 14

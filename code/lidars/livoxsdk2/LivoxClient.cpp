@@ -4,6 +4,7 @@
 #include "livox_lidar_def.h"
 #include <iostream>
 #include <thread>
+#include <vector>
 
 namespace mandeye
 {
@@ -192,20 +193,23 @@ void LivoxClient::testThread()
 	{
 		std::this_thread::sleep_for(std::chrono::milliseconds(1000));
 
-		std::lock_guard<std::mutex> lcK(this->m_lidarInfoMutex);
-		for(auto& it : this->m_handleToSerialNumber)
+		std::vector<std::pair<uint32_t, bool>> devices;
 		{
-			const auto& handle = it.first;
-			QueryLivoxLidarInternalInfo(handle, &LivoxClient::QueryInternalInfoCallback, this);
-
-			// wakey wakey sleepy head - if lidar is sleeping, wake it up
-			if(auto it = m_LivoxLidarWorkMode.find(handle); it != m_LivoxLidarWorkMode.end())
+			std::lock_guard<std::mutex> lock(m_lidarInfoMutex);
+			for(const auto& [handle, serial] : m_handleToSerialNumber)
 			{
-				if(it->second != kLivoxLidarNormal)
-				{
-					std::cout << "wakey wakey lidar with handle" << it->first << std::endl;
-					SetLivoxLidarWorkMode(handle, kLivoxLidarNormal, &LivoxClient::WorkModeCallback, this);
-				}
+				const auto mode = m_LivoxLidarWorkMode.find(handle);
+				devices.emplace_back(handle, mode != m_LivoxLidarWorkMode.end() && mode->second != kLivoxLidarNormal);
+			}
+		}
+		// Sending can invoke the failure callback synchronously, which also locks m_lidarInfoMutex.
+		for(const auto& [handle, wake] : devices)
+		{
+			QueryLivoxLidarInternalInfo(handle, &LivoxClient::QueryInternalInfoCallback, this);
+			if(wake)
+			{
+				std::cout << "wakey wakey lidar with handle" << handle << std::endl;
+				SetLivoxLidarWorkMode(handle, kLivoxLidarNormal, &LivoxClient::WorkModeCallback, this);
 			}
 		}
 	}
@@ -231,6 +235,23 @@ bool LivoxClient::startListener(const std::string& interfaceIp)
 
 	m_livoxWatchThread = std::thread(&LivoxClient::testThread, this);
 	return true;
+}
+
+LivoxClient::~LivoxClient()
+{
+	stopListener();
+}
+
+void LivoxClient::stopListener()
+{
+	isDone = true;
+	if(m_livoxWatchThread.joinable())
+		m_livoxWatchThread.join();
+	if(init_succes)
+	{
+		LivoxLidarSdkUninit();
+		init_succes = false;
+	}
 }
 
 union ToUint64

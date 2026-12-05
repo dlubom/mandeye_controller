@@ -17,10 +17,12 @@ namespace mandeye
 class LivoxClient : public BaseLidarClient
 {
 public:
+	~LivoxClient() override;
 	nlohmann::json produceStatus() override;
 
 	//! starts LivoxSDK2, interface is IP of listen interface (IP of network cards with Livox connected
 	bool startListener(const std::string& interfaceIp) override;
+	void stopListener() override;
 
 	//! Start log to memory data from Lidar and IMU
 	void startLog() override;
@@ -48,7 +50,7 @@ public:
 	void testThread();
 
 private:
-	bool isDone{false};
+	std::atomic_bool isDone{false};
 	std::thread m_livoxWatchThread;
 	std::mutex m_bufferImuMutex;
 	std::mutex m_bufferLidarMutex;
