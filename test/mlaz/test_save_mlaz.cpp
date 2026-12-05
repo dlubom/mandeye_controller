@@ -1,6 +1,7 @@
 // Writes the same LidarPoint buffers with saveLaz (.laz and .las) and saveMlaz (.mlaz) into OUTDIR,
 // for check_save_mlaz.py to compare. Also checks the "point_format" switch parsing.
 //   test_save_mlaz OUTDIR
+#include "lidars/livoxsdk2/LivoxTagStats.h"
 #include "save_laz.h"
 #include "save_mlaz.h"
 
@@ -29,7 +30,8 @@ void expect(bool ok, const std::string& what)
 	}
 }
 
-// Deterministic buffer covering values the LAS record has to cut down: tag bits 5-7, laser_id > 255,
+// Deterministic buffer covering values the LAS record has to cut down or keep: tag = i % 256 (all bits;
+// classification keeps bits 0-4, point_source_ID the whole byte - check_save_mlaz.py relies on it), laser_id > 255,
 // fractional and > 255 intensity, negative/zero/far coordinates, nanosecond timestamps near 2026.
 LidarPointsBufferPtr makeBuffer(size_t n)
 {
@@ -132,6 +134,51 @@ void checkSwitch()
 	expect(s.format == PointFormat::Laz && !s.warning.empty(), "both + other LiDAR -> LAZ + warning");
 	expect(mandeye::mlazGeneratingSoftware() == std::string("Mandeye mLAZ ") + MANDEYE_MLAZ_VERSION, "generating software");
 }
+
+// Livox tag histogram reported in statusNNNN.json (lidar.last_chunk_livox_tag).
+void checkTagStats()
+{
+	mandeye::LivoxTagStats empty;
+	auto j = empty.produceStatus();
+	expect(j["points"] == 0 && j["bits_5_7_points"] == 0 && j["histogram"].empty() && j["by_head"].empty(), "tag stats: no heads -> zero counts");
+
+	mandeye::LivoxTagStats stats;
+	auto& a = stats.byHandle[7];
+	a.serialNumber = "47MDL9A0020061";
+	for(int tag = 0; tag < 256; tag++)
+		for(int k = 0; k <= tag % 3; k++) // tag t counted t%3+1 times
+			a.record(uint8_t(tag));
+	auto& b = stats.byHandle[9]; // head without serial number
+	b.record(0x20);
+	b.record(0x20);
+	b.record(0x01);
+	stats.byHandle[11]; // discovered head that sent no points
+
+	uint64_t pointsA = 0, bitsA = 0;
+	for(int tag = 0; tag < 256; tag++)
+	{
+		pointsA += tag % 3 + 1;
+		bitsA += (tag & 0xE0) ? tag % 3 + 1 : 0;
+	}
+	j = stats.produceStatus();
+	const auto& heads = j["by_head"];
+	expect(heads.size() == 3, "tag stats: one entry per head");
+	const auto& ja = heads[0];
+	bool histogramOk = ja["histogram"].size() == 256;
+	for(int tag = 0; tag < 256 && histogramOk; tag++)
+		histogramOk = ja["histogram"].value(std::to_string(tag), uint64_t(0)) == uint64_t(tag % 3 + 1);
+	expect(ja["handle"] == 7 && ja["serial_number"] == "47MDL9A0020061", "tag stats: handle and serial number");
+	expect(histogramOk, "tag stats: all 256 tag values counted");
+	expect(ja["points"] == pointsA && ja["bits_5_7_points"] == bitsA, "tag stats: head points and bits 5-7 points");
+	const auto& jb = heads[1];
+	expect(jb["serial_number"].is_null() && jb["points"] == 3 && jb["bits_5_7_points"] == 2 &&
+			   jb["histogram"] == nlohmann::json({{"1", 1}, {"32", 2}}),
+		   "tag stats: sparse histogram, null serial number");
+	const auto& jc = heads[2];
+	expect(jc["points"] == 0 && jc["histogram"].empty(), "tag stats: head without points");
+	expect(j["points"] == pointsA + 3 && j["bits_5_7_points"] == bitsA + 2 && j["histogram"]["32"] == 3 + 2,
+		   "tag stats: totals over heads"); // tag 32: 32%3+1 = 3 from head 7, 2 from head 9
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -144,6 +191,7 @@ int main(int argc, char** argv)
 	const std::filesystem::path dir = argv[1];
 	std::filesystem::create_directories(dir);
 	checkSwitch();
+	checkTagStats();
 	checkFailedSave(dir);
 	writeCase(dir, "small", 123457); // several mLAZ frames, last one partial
 	writeCase(dir, "empty", 0);

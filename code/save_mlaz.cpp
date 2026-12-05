@@ -195,7 +195,7 @@ try
 		r[15] = p.tag & 0x1F; // LAS 1.2 classification has 5 bits (as LASzip's bit field)
 		r[16] = 0; // scan_angle_rank
 		r[17] = static_cast<uint8_t>(p.laser_id); // user_data
-		put16(r + 18, 0); // point_source_ID
+		put16(r + 18, p.tag); // point_source_ID: full tag byte, as saveLaz()
 		putF64(r + 20, p.timestamp * 1e-9); // gps_time
 		if(++inBatch == options.block)
 		{

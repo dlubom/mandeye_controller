@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lidars/BaseLidarClient.h"
+#include "lidars/livoxsdk2/LivoxTagStats.h"
 #include "livox_lidar_def.h"
 #include "utils/TimeStampProvider.h"
 #include <atomic>
@@ -55,6 +56,12 @@ private:
 
 	LidarPointsBufferPtr m_bufferLivoxPtr{nullptr};
 	LidarIMUBufferPtr m_bufferIMUPtr{nullptr};
+	//! Tag histogram of the points buffered for the current chunk (guarded by m_bufferLidarMutex).
+	std::map<uint32_t, LivoxTagStats::Head> m_tagsByHandle;
+	//! Tag histogram of the last retrieved chunk, reported by produceStatus() (so in statusNNNN.json).
+	//! Kept after stopLog(), so the last chunk of a scan is reported too; cleared by startLog().
+	std::mutex m_lastChunkTagsMutex;
+	std::optional<LivoxTagStats> m_lastChunkTags;
 
 	std::mutex m_timestampMutex;
 	uint64_t m_timestamp{0};
