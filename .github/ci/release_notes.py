@@ -35,10 +35,13 @@ def check_pr(before, after, version):
     new = sections(after)
     if "Unreleased" not in new:
         raise ValueError("Add an [Unreleased] section to CHANGELOG.md.")
-    if bullets(new["Unreleased"]) - bullets(old.get("Unreleased", "")):
-        return
+    pending = bullets(old.get("Unreleased", ""))
     if version not in old and version in new:
         release_notes(after, version, f"v{version}")
+        if pending - bullets(new[version]):
+            raise ValueError(f"Carry every pending entry from Unreleased into [{version}].")
+        return
+    if bullets(new["Unreleased"]) - pending:
         return
     raise ValueError("Add a new bullet under [Unreleased], or ask a maintainer for the no-changelog label.")
 

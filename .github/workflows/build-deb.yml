@@ -54,6 +54,7 @@ jobs:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+          ref: ${{ github.event_name == 'push' && github.ref || '' }}
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
           persist-credentials: false
 
@@ -116,7 +117,8 @@ jobs:
       - name: Test installed scanner on clean Bookworm
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src -v "$RUNNER_TEMP/packages:/packages:ro" \
-            -e PACKAGE -e GITHUB_SHA debian:bookworm bash .github/ci/installed-scan.sh
+            -e PACKAGE -e "GITHUB_SHA=${RELEASE_COMMIT:-$GITHUB_SHA}" \
+            debian:bookworm bash .github/ci/installed-scan.sh
 
       - name: Test fresh installation and real dpkg migration
         run: |
@@ -164,7 +166,7 @@ jobs:
         run: |
           python3 .github/ci/release_notes.py --tag "$GITHUB_REF_NAME" > "$RUNNER_TEMP/release-notes.md"
           cd "$RUNNER_TEMP/release-assets"
-          printf '%s  %s\n' "${ARTIFACT_DIGEST#sha256:}" "$PACKAGE" | sha256sum --check
+          printf '%s  %s\n' "${ARTIFACT_DIGEST#sha256:}" "$PACKAGE" | sha256sum -c -
           asset="mandeye-multisensor-${GITHUB_REF_NAME#v}-bookworm-arm64.deb"
           mv -- "$PACKAGE" "$asset"
           sha256sum "$asset" > SHA256SUMS

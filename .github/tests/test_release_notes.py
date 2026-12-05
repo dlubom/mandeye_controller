@@ -34,6 +34,8 @@ class ReleaseNotesTests(unittest.TestCase):
         check_pr(UNRELEASED + HISTORY, RELEASE + HISTORY, "0.83")
         with self.assertRaises(ValueError):
             check_pr(UNRELEASED + HISTORY, RELEASE + HISTORY, "0.84")
+        with self.assertRaisesRegex(ValueError, "Carry every pending entry"):
+            check_pr(UNRELEASED + HISTORY, RELEASE.replace("Keep scans on the data disk.", "A new note.") + HISTORY, "0.83")
 
     def test_release_notes_include_only_the_matching_section(self):
         self.assertEqual(
