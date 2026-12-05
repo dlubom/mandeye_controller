@@ -56,6 +56,7 @@ private:
 	std::thread m_watchThread;
 	std::atomic_bool isDone{false}; // Flag to control the data thread
 	std::atomic_int m_recivedPointMessages{0}; // Counter for received point messages
+	int m_pointsPerTick{1};
 };
 
 } // namespace mandeye

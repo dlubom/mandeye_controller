@@ -233,6 +233,23 @@ bool LivoxClient::startListener(const std::string& interfaceIp)
 	return true;
 }
 
+LivoxClient::~LivoxClient()
+{
+	stopListener();
+}
+
+void LivoxClient::stopListener()
+{
+	isDone = true;
+	if(m_livoxWatchThread.joinable())
+		m_livoxWatchThread.join();
+	if(init_succes)
+	{
+		LivoxLidarSdkUninit();
+		init_succes = false;
+	}
+}
+
 union ToUint64
 {
 	uint64_t data;

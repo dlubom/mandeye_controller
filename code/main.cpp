@@ -865,6 +865,8 @@ try
 #ifdef TRACY_ENABLE
 	thProfile.join();
 #endif
+	// Stop SDK callbacks before the controller and the dynamically loaded SDK are destroyed.
+	mandeye::lidarClientPtr->stopListener();
 	return 0;
 }
 catch(const std::exception& e)
