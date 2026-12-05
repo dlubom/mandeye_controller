@@ -1,4 +1,12 @@
 # Changelog
+
+## [Unreleased]
+
+### Fixed
+
+- Livox recording discards returns with all three coordinates equal to zero.
+- FakePPS raises the PPS edge before logging, so the log write cannot delay the pulse.
+
 ## [0.82] - 2026-11-07
 
 ### New features
