@@ -111,14 +111,27 @@ try
 	constexpr float scale = 0.0001f; // one tenth of milimeter, as in saveLaz()
 	const double scale_d = scale; // LASzip stores and divides by the float widened to double
 
+	// same decimation as saveLaz()
+	int step = 1;
+	if(buffer->size() > 4000000)
+	{
+		step = ceil((double)buffer->size() / 2000000.0);
+	}
+	if(step < 1)
+	{
+		step = 1;
+	}
+
+	// bounds of the written points only (every step-th point), as saveLaz()
 	double max_x{std::numeric_limits<double>::lowest()};
 	double max_y{std::numeric_limits<double>::lowest()};
 	double max_z{std::numeric_limits<double>::lowest()};
 	double min_x{std::numeric_limits<double>::max()};
 	double min_y{std::numeric_limits<double>::max()};
 	double min_z{std::numeric_limits<double>::max()};
-	for(const auto& p : *buffer)
+	for(size_t i = 0; i < buffer->size(); i += step)
 	{
+		const auto& p = buffer->at(i);
 		max_x = std::max(max_x, double(p.x));
 		max_y = std::max(max_y, double(p.y));
 		max_z = std::max(max_z, double(p.z));
@@ -131,16 +144,6 @@ try
 		min_x = min_y = min_z = max_x = max_y = max_z = 0.0;
 	}
 
-	// same decimation as saveLaz()
-	int step = 1;
-	if(buffer->size() > 4000000)
-	{
-		step = ceil((double)buffer->size() / 2000000.0);
-	}
-	if(step < 1)
-	{
-		step = 1;
-	}
 	uint32_t num_points = 0;
 	for(size_t i = 0; i < buffer->size(); i += step)
 	{
@@ -167,12 +170,14 @@ try
 	putF64(&h[139], scale_d);
 	putF64(&h[147], scale_d);
 	// offsets 155..178 stay 0
-	putF64(&h[179], max_x);
-	putF64(&h[187], min_x);
-	putF64(&h[195], max_y);
-	putF64(&h[203], min_y);
-	putF64(&h[211], max_z);
-	putF64(&h[219], min_z);
+	// as saveLaz(): scale * X + offset of the extreme records (offset 0)
+	const auto stored = [scale_d](double v) { return scale_d * quantize((v - 0.0) / scale_d) + 0.0; };
+	putF64(&h[179], stored(max_x));
+	putF64(&h[187], stored(min_x));
+	putF64(&h[195], stored(max_y));
+	putF64(&h[203], stored(min_y));
+	putF64(&h[211], stored(max_z));
+	putF64(&h[219], stored(min_z));
 
 	std::cout << "processing: " << filename << " points " << buffer->size() << std::endl;
 	const auto start = std::chrono::high_resolution_clock::now();

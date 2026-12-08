@@ -30,7 +30,8 @@ void expect(bool ok, const std::string& what)
 }
 
 // Deterministic buffer covering values the LAS record has to cut down: tag bits 5-7, laser_id > 255,
-// fractional and > 255 intensity, negative/zero/far coordinates, nanosecond timestamps near 2026.
+// fractional and > 255 intensity, negative/zero/far coordinates, nanosecond timestamps near 2026,
+// bound extremes off the decimation grid.
 LidarPointsBufferPtr makeBuffer(size_t n)
 {
 	auto buffer = std::make_shared<LidarPointsBuffer>();
@@ -57,6 +58,18 @@ LidarPointsBufferPtr makeBuffer(size_t n)
 		p.line_id = uint8_t(i % 4);
 		p.laser_id = uint16_t(i % 300);
 		buffer->push_back(p);
+	}
+	// Extremes of all six bounds off the decimation grid (indices 1, 2, 4, 5, n-3, n-2 are not multiples of
+	// step 3 for n = 4500001) and off the 0.1 mm grid of the records: the header must give the bounds of the
+	// stored records, not of the buffer and not the raw float values (check_save_mlaz.py).
+	if(n >= 8)
+	{
+		(*buffer)[1].x = 250.00006f;
+		(*buffer)[4].x = -250.00006f;
+		(*buffer)[5].y = 250.00006f;
+		(*buffer)[2].y = -250.00006f;
+		(*buffer)[n - 2].z = 40.00006f;
+		(*buffer)[n - 3].z = -40.00006f;
 	}
 	return buffer;
 }
@@ -148,7 +161,7 @@ int main(int argc, char** argv)
 	writeCase(dir, "small", 123457); // several mLAZ frames, last one partial
 	writeCase(dir, "empty", 0);
 	writeCase(dir, "one", 1);
-	writeCase(dir, "decimated", 4500001); // > 4 mln -> step 3, bounds from the whole buffer
+	writeCase(dir, "decimated", 4500001); // > 4 mln -> step 3, buffer extremes not written
 	std::cout << (failures ? "FAILED" : "OK") << std::endl;
 	return failures ? 1 : 0;
 }
