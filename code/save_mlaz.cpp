@@ -191,7 +191,7 @@ try
 		putI32(r + 4, quantize((p.y - 0.0) / scale_d));
 		putI32(r + 8, quantize((p.z - 0.0) / scale_d));
 		put16(r + 12, static_cast<uint16_t>(p.intensity));
-		r[14] = 0; // return number, number of returns, scan direction, edge of flight line
+		r[14] = 0x09; // return number 1 (bits 0-2), number of returns 1 (bits 3-5), scan direction and edge 0
 		r[15] = p.tag & 0x1F; // LAS 1.2 classification has 5 bits (as LASzip's bit field)
 		r[16] = 0; // scan_angle_rank
 		r[17] = static_cast<uint8_t>(p.laser_id); // user_data
