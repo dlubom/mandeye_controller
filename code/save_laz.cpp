@@ -151,6 +151,9 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 			point->gps_time = p.timestamp * 1e-9;
 			point->classification = p.tag;
 			point->user_data = p.laser_id;
+			// one return per pulse: return 1 of 1 (LAS numbers returns from 1)
+			point->return_number = 1;
+			point->number_of_returns = 1;
 			p_count++;
 			coordinates[0] = p.x;
 			coordinates[1] = p.y;
