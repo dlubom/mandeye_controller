@@ -67,7 +67,14 @@ private:
 
 	static void saveTimeStamp(LivoxClient* client, uint64_t timestamp);
 	//! Multilovx support
+	//! Guards m_LivoxLidarInfo, m_LivoxLidarWorkMode, m_LivoxLidarTimeSync, m_handleToSerialNumber and m_serialNumbers.
+	//! These are written by the SDK command thread (lidar reported, query responses) and read by the status.
+	//! Lock order: m_lidarInfoMutex, then the buffer mutexes, then m_timestampMutex or m_packetCountersMutex.
 	mutable std::mutex m_lidarInfoMutex;
+	//! Guards the per-lidar packet counters and last timestamps. They are updated for every packet by the SDK data
+	//! thread, so this lock is separate from m_lidarInfoMutex (held by the watch thread during SDK calls).
+	//! Leaf lock: no other lock is taken while it is held.
+	std::mutex m_packetCountersMutex;
 	std::unordered_map<uint32_t, uint64_t> m_recivedImuMsgs;
 	std::unordered_map<uint32_t, uint64_t> m_recivedPointMessages;
 	std::unordered_map<uint32_t, LivoxLidarInfo> m_LivoxLidarInfo;
@@ -80,7 +87,8 @@ private:
 	//! This is a set of serial numbers that we have already seen, its used to find lidarId
 	std::set<std::string> m_serialNumbers;
 
-	bool init_succes{false};
+	//! written by startListener(), read by the status from another thread
+	std::atomic<bool> init_succes{false};
 
 	//! converts a handle to a lidar id. The logic is as follows:
 	//! id is zero for lidar with smallest Serial number
