@@ -142,9 +142,16 @@ try
 		step = 1;
 	}
 	uint32_t num_points = 0;
+	// as saveLaz: points by return count the records written; return number 0 (not known) is not counted
+	uint32_t points_by_return[5] = {0, 0, 0, 0, 0};
 	for(size_t i = 0; i < buffer->size(); i += step)
 	{
 		num_points++;
+		const uint8_t r = buffer->at(i).return_number;
+		if(r >= 1 && r <= 5)
+		{
+			points_by_return[r - 1]++;
+		}
 	}
 	stats.m_decimationStep = step;
 
@@ -162,7 +169,10 @@ try
 	h[104] = 1; // point_data_format
 	put16(&h[105], LasRecordSize);
 	put32(&h[107], num_points); // number_of_point_records
-	put32(&h[111], num_points); // number_of_points_by_return[0]
+	for(int r = 0; r < 5; r++)
+	{
+		put32(&h[111 + 4 * r], points_by_return[r]); // number_of_points_by_return[r]
+	}
 	putF64(&h[131], scale_d);
 	putF64(&h[139], scale_d);
 	putF64(&h[147], scale_d);
@@ -191,7 +201,8 @@ try
 		putI32(r + 4, quantize((p.y - 0.0) / scale_d));
 		putI32(r + 8, quantize((p.z - 0.0) / scale_d));
 		put16(r + 12, static_cast<uint16_t>(p.intensity));
-		r[14] = 0x09; // return number 1 (bits 0-2), number of returns 1 (bits 3-5), scan direction and edge 0
+		// return number (bits 0-2) and number of returns (bits 3-5) as LASzip's 3-bit fields; scan direction and edge 0
+		r[14] = static_cast<uint8_t>((p.return_number & 0x07) | ((p.number_of_returns & 0x07) << 3));
 		r[15] = p.tag & 0x1F; // LAS 1.2 classification has 5 bits (as LASzip's bit field)
 		r[16] = 0; // scan_angle_rank
 		r[17] = static_cast<uint8_t>(p.laser_id); // user_data

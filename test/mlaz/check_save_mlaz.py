@@ -8,13 +8,15 @@ mlaz tool and checks:
   2. point records of NAME.laz decoded by laspy/lazrs (independent of LASzip) == records of the
      decoded .mlaz; header point count and bounds equal;
   3. the serial-number text stored in .mlaz comes back unchanged;
-  4. every point record of NAME.las, NAME.laz and the decoded .mlaz is return 1 of 1 (byte 14 = 0x09:
-     return number 1, number of returns 1; LAS numbers returns from 1) and the header's number of
-     points by return (bytes 111..130) is [N, 0, 0, 0, 0].
+  4. byte 14 of the point records (return number bits 0-2, number of returns bits 3-5) of NAME.las,
+     NAME.laz and the decoded .mlaz holds what the buffer set (test_save_mlaz mixes 1 of 1, 1 of 2,
+     2 of 2 and 0 of 0 = not known), and the header's number of points by return (bytes 111..130)
+     counts the records with return number 1..5.
 Optional --laz-ref DIR: NAME.laz files written by another build (e.g. save_laz.cpp of the firmware
-without mLAZ) must be byte-identical to the ones written here, except the return byte of the records:
-a save_laz.cpp from before the return fix writes 0 there. One changed byte per record changes the
-compressed chunks, so the header and VLRs are compared as bytes and the records after decoding.
+without mLAZ) must be byte-identical to the ones written here, except the return byte of the records
+and the header's points by return: a save_laz.cpp from before this change writes a constant there.
+One changed byte per record changes the compressed chunks, so the header and VLRs are compared as
+bytes and the records after decoding.
 
   check_save_mlaz.py --test BUILD/test_save_mlaz --mlaz PATH/mlaz [--out DIR] [--laz-ref DIR]
 """
@@ -32,7 +34,14 @@ BY_RETURN = slice(111, 131)  # number of points by return, 5 x uint32
 HEADER = 227
 RECORD = 28
 RETURN_BYTE = 14  # return number (bits 0-2), number of returns (bits 3-5), scan direction, edge
-RETURN_1_OF_1 = 0x09
+# set by test_save_mlaz: 0 of 0 (not known), 1 of 1, 1 of 2, 2 of 2
+RETURN_BYTES = {0x00, 0x09, 0x11, 0x12}
+
+
+def without_by_return(header):
+    h = bytearray(header)
+    h[BY_RETURN] = bytes(BY_RETURN.stop - BY_RETURN.start)
+    return bytes(h)
 
 
 def return_bytes(records):
@@ -87,11 +96,13 @@ def main():
 
         lz_raw = (out / f"{name}.laz").read_bytes()
         for label, header_bytes, stored in ((".las", las, las[HEADER:]), (".laz", lz_raw, recs), (".mlaz", m, m[HEADER:])):
-            ones = return_bytes(stored).count(RETURN_1_OF_1)
+            seen = set(return_bytes(stored))
+            want_seen = RETURN_BYTES if n > 100 else seen  # small cases: whatever the first points are, checked by the set below
+            counted = tuple(sum(1 for b in return_bytes(stored) if b & 0x07 == r) for r in range(1, 6))
             by_return = struct.unpack_from("<5I", header_bytes, BY_RETURN.start)
-            check(len(stored) == n * RECORD and ones == n and by_return == (n, 0, 0, 0, 0),
-                  f"{name}: {label} return 1 of 1 (byte 14 = 0x09) in {ones}/{len(stored) // RECORD} records,"
-                  f" points by return {list(by_return)}")
+            check(len(stored) == n * RECORD and seen <= RETURN_BYTES and seen == want_seen and by_return == counted,
+                  f"{name}: {label} return bytes {sorted(hex(b) for b in seen)}, points by return {list(by_return)}"
+                  f" = records {list(counted)}")
 
         if a.laz_ref:
             ref = pathlib.Path(a.laz_ref) / f"{name}.laz"
@@ -100,9 +111,10 @@ def main():
             if not same:
                 ref_recs = laspy.read(ref).points.array.tobytes()
                 off = int.from_bytes(lz_raw[96:100], "little")  # header + VLRs
-                same = (ref_raw[:off] == lz_raw[:off] and not any(return_bytes(ref_recs))
+                same = (without_by_return(ref_raw[:off]) == without_by_return(lz_raw[:off])
+                        and len(set(return_bytes(ref_recs))) <= 1
                         and without_return_byte(ref_recs) == without_return_byte(recs))
-                how = "except the return byte (0 in the reference)"
+                how = "except the return byte (one constant in the reference) and the header's points by return"
             check(same, f"{name}: .laz identical to {ref} {how}")
 
     print("ALL OK" if not fails else f"{fails} FAILED")
