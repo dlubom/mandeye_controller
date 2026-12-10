@@ -101,7 +101,7 @@ std::string mlazGeneratingSoftware()
 	return std::string("Mandeye mLAZ ") + MANDEYE_MLAZ_VERSION;
 }
 
-std::optional<LazStats> saveMlaz(const std::string& filename, LidarPointsBufferPtr buffer, const std::string& sn)
+std::optional<LazStats> saveMlaz(const std::string& filename, LidarPointsBufferPtr buffer, const std::string& sn, int decimationStep)
 try
 {
 	// Everything up to the records must match saveLaz() (save_laz.cpp) for the same buffer;
@@ -131,16 +131,8 @@ try
 		min_x = min_y = min_z = max_x = max_y = max_z = 0.0;
 	}
 
-	// same decimation as saveLaz()
-	int step = 1;
-	if(buffer->size() > 4000000)
-	{
-		step = ceil((double)buffer->size() / 2000000.0);
-	}
-	if(step < 1)
-	{
-		step = 1;
-	}
+	// same decimation as saveLaz(): every decimationStep-th point, the step comes from the caller
+	const int step = std::max(1, decimationStep);
 	uint32_t num_points = 0;
 	for(size_t i = 0; i < buffer->size(); i += step)
 	{

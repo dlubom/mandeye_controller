@@ -12,7 +12,8 @@
 namespace mandeye
 {
 
-std::pair<std::string, std::optional<LazStats>> savePointcloudData(LidarPointsBufferPtr buffer, const std::string& directory, int chunk)
+std::pair<std::string, std::optional<LazStats>>
+savePointcloudData(LidarPointsBufferPtr buffer, const std::string& directory, int chunk, int decimationStep)
 {
 	using namespace std::chrono_literals;
 	char lidarName[256];
@@ -21,7 +22,7 @@ std::pair<std::string, std::optional<LazStats>> savePointcloudData(LidarPointsBu
 	snprintf(lidarName, 256, "lidar%04d.laz", chunk);
 	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(lidarName);
 	std::cout << "Savig lidar buffer of size " << buffer->size() << " to " << lidarFilePath << std::endl;
-	auto saveStatus = saveLaz(lidarFilePath.string(), buffer);
+	auto saveStatus = saveLaz(lidarFilePath.string(), buffer, decimationStep);
 
 	system("sync");
 	const auto end = std::chrono::steady_clock::now();
@@ -63,14 +64,14 @@ std::string lidarListText(const std::unordered_map<uint32_t, std::string>& lidar
 }
 
 std::pair<std::string, std::optional<LazStats>>
-savePointcloudMlaz(LidarPointsBufferPtr buffer, const std::string& directory, int chunk, const std::string& lidarList)
+savePointcloudMlaz(LidarPointsBufferPtr buffer, const std::string& directory, int chunk, const std::string& lidarList, int decimationStep)
 {
 	char lidarName[256];
 	const auto start = std::chrono::steady_clock::now();
 	snprintf(lidarName, 256, "lidar%04d.mlaz", chunk);
 	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(lidarName);
 	std::cout << "Savig lidar buffer of size " << buffer->size() << " to " << lidarFilePath << std::endl;
-	auto saveStatus = saveMlaz(lidarFilePath.string(), buffer, lidarList); // fsync + rename inside
+	auto saveStatus = saveMlaz(lidarFilePath.string(), buffer, lidarList, decimationStep); // fsync + rename inside
 	const auto end = std::chrono::steady_clock::now();
 	const std::chrono::duration<float> elapsed_seconds = end - start;
 	if(saveStatus)

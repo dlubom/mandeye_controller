@@ -8,8 +8,11 @@ mlaz tool and checks:
   2. point records of NAME.laz decoded by laspy/lazrs (independent of LASzip) == records of the
      decoded .mlaz; header point count and bounds equal;
   3. the serial-number text stored in .mlaz comes back unchanged.
-Optional --laz-ref DIR: NAME.laz files written by another build (e.g. save_laz.cpp of the firmware
-without mLAZ) must be byte-identical to the ones written here.
+Cases small, empty, one and decimated take their decimation step from the chunk save's rule
+(chunkDecimationStep), full, step2 and step6 pass an explicit step to both writers.
+Optional --laz-ref DIR: NAME.laz files of the rule cases written by another build (e.g. the firmware
+before the step became a parameter) must be byte-identical to the ones written here; every rule case
+must have its reference file. Explicit-step cases have no reference and are reported as such.
 
   check_save_mlaz.py --test BUILD/test_save_mlaz --mlaz PATH/mlaz [--out DIR] [--laz-ref DIR]
 """
@@ -19,7 +22,8 @@ import subprocess
 import sys
 import tempfile
 
-CASES = ["small", "empty", "one", "decimated"]
+RULE_CASES = ["small", "empty", "one", "decimated"]  # step from chunkDecimationStep, compared with --laz-ref
+CASES = RULE_CASES + ["full", "step2", "step6"]
 SN = b"0 47MDL9A0020061\n"
 SOFTWARE = slice(58, 90)
 HEADER = 227
@@ -63,9 +67,11 @@ def main():
         hm = laspy.LasHeader.read_from(open(dec, "rb"))
         check(hm.point_count == n and list(hm.mins) == list(lz.header.mins) and list(hm.maxs) == list(lz.header.maxs),
               f"{name}: point count and bounds equal")
-        if a.laz_ref:
+        if a.laz_ref and name in RULE_CASES:
             ref = pathlib.Path(a.laz_ref) / f"{name}.laz"
-            check(ref.read_bytes() == (out / f"{name}.laz").read_bytes(), f"{name}: .laz identical to {ref}")
+            check(ref.is_file() and ref.read_bytes() == (out / f"{name}.laz").read_bytes(), f"{name}: .laz identical to {ref}")
+        elif a.laz_ref:
+            print(f"     {name}: no --laz-ref comparison (explicit step)")
 
     print("ALL OK" if not fails else f"{fails} FAILED")
     return 1 if fails else 0
