@@ -1,8 +1,9 @@
 # Stand-alone check of the mLAZ writer against saveLaz(); needs no LiDAR SDK, GPIO or web server.
 #   cmake -S test/mlaz -B build-mlaz-test && cmake --build build-mlaz-test -j
 #   python3 test/mlaz/check_save_mlaz.py --test build-mlaz-test/test_save_mlaz --mlaz 3rd/mlaz/mlaz
-# SAVE_LAZ_SOURCE: save_laz.cpp to compile (default: code/save_laz.cpp), e.g. from another commit,
-# to show that LAZ files are unchanged.
+# SAVE_LAZ_SOURCE: save_laz.cpp to compile (default: code/save_laz.cpp), e.g. from another commit
+# with the same saveLaz() signature. To show that LAZ files are unchanged against a build with an older
+# signature, run check_save_mlaz.py with --laz-ref on the files that build wrote.
 cmake_minimum_required(VERSION 3.13)
 project(mandeye_mlaz_test C CXX)
 set(CMAKE_CXX_STANDARD 17)

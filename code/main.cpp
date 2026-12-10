@@ -278,12 +278,14 @@ void saveStatusData(const std::string& directory, int chunk)
 
 // Saves the chunk's points in the configured point format. With "laz" the calls are the same as before
 // mLAZ existed. Returns the LiDAR list stored in the .mlaz file (if one was written), so that
-// lidarNNNN.sn gets the same list.
+// lidarNNNN.sn gets the same list. The decimation step is decided once here, so every file of the
+// chunk (.laz, .mlaz) holds the same points.
 std::optional<std::unordered_map<uint32_t, std::string>> savePoints(LidarPointsBufferPtr buffer, const std::string& directory, int chunk)
 {
+	const int decimationStep = chunkDecimationStep(buffer->size());
 	if(pointFormat.format == PointFormat::Laz)
 	{
-		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk);
+		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk, decimationStep);
 		if(saveStats)
 			lastFileSaveStats = *saveStats;
 		std::lock_guard<std::mutex> lock(lastMlazMutex);
@@ -296,12 +298,12 @@ std::optional<std::unordered_map<uint32_t, std::string>> savePoints(LidarPointsB
 	if(pointFormat.format == PointFormat::Both)
 	{
 		// LAZ first: an mLAZ error never costs the LAZ file
-		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk);
+		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk, decimationStep);
 		if(saveStats)
 			lastFileSaveStats = *saveStats;
 		lazSaved = saveStats.has_value();
 	}
-	auto [mlazFn, mlazStats] = savePointcloudMlaz(buffer, directory, chunk, lidarListText(lidarList));
+	auto [mlazFn, mlazStats] = savePointcloudMlaz(buffer, directory, chunk, lidarListText(lidarList), decimationStep);
 	std::string written;
 	if(pointFormat.format == PointFormat::Both)
 	{
@@ -315,7 +317,7 @@ std::optional<std::unordered_map<uint32_t, std::string>> savePoints(LidarPointsB
 	else
 	{
 		// mLAZ only, but it failed: keep the chunk as LAZ
-		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk);
+		auto [fn, saveStats] = savePointcloudData(buffer, directory, chunk, decimationStep);
 		if(saveStats)
 			lastFileSaveStats = *saveStats;
 		written = saveStats ? "laz (mlaz failed)" : "none";

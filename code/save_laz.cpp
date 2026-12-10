@@ -14,7 +14,7 @@ nlohmann::json mandeye::LazStats::produceStatus() const
 	status["decimation_step"] = m_decimationStep;
 	return status;
 }
-std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, LidarPointsBufferPtr buffer)
+std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, LidarPointsBufferPtr buffer, int decimationStep)
 {
 	ZoneScoped;
 	TracyPlot("laz_buffer_points", (int64_t)buffer->size());
@@ -75,16 +75,9 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 
 	// populate the header
 
-	// heuristically determine the decimation step
-	int step = 1;
-	if(buffer->size() > 4000000)
-	{
-		step = ceil((double)buffer->size() / 2000000.0);
-	}
-	if(step < 1)
-	{
-		step = 1;
-	}
+	// The caller decides the step once per chunk and gives the same step to saveMlaz();
+	// no hidden thinning by point count.
+	const int step = std::max(1, decimationStep);
 
 	int num_points = 0;
 	for(int i = 0; i < buffer->size(); i += step)

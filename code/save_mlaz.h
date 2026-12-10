@@ -32,9 +32,10 @@ PointFormatSetting resolvePointFormat(const nlohmann::json& config, const std::s
 std::string mlazGeneratingSoftware();
 
 // Saves the buffer as a lossless .mlaz file holding exactly the LAS 1.2 point format 1 file saveLaz()
-// writes for the same buffer with a ".las" name (same decimation, bounds, quantization and header),
-// except generating_software = mlazGeneratingSoftware(). sn (content of lidarNNNN.sn) is stored in the
-// file. The file appears under its name only when complete (written as NAME.part, fsync, rename).
+// writes for the same buffer and the same decimationStep with a ".las" name (same decimation, bounds,
+// quantization and header), except generating_software = mlazGeneratingSoftware(). decimationStep has no
+// default on purpose: the caller passes the step it gives saveLaz(). sn (content of lidarNNNN.sn) is stored
+// in the file. The file appears under its name only when complete (written as NAME.part, fsync, rename).
 // Never throws; returns nullopt on error.
-std::optional<LazStats> saveMlaz(const std::string& filename, LidarPointsBufferPtr buffer, const std::string& sn);
+std::optional<LazStats> saveMlaz(const std::string& filename, LidarPointsBufferPtr buffer, const std::string& sn, int decimationStep);
 } // namespace mandeye
