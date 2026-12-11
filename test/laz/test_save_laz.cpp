@@ -1,6 +1,8 @@
 // Writes LidarPoint buffers with saveLaz (.laz and .las) into OUTDIR and reads them back with LASzip:
 // every record keeps the return number and number of returns the lidar client set, and the header's
-// number of points by return counts the records written (after decimation).
+// number of points by return counts the records written (after decimation). The decimation step each
+// case expects is written in the test, not taken from what saveLaz reports, so a change that stops or
+// moves the thinning fails here.
 //   test_save_laz OUTDIR
 #include "save_laz.h"
 
@@ -89,8 +91,9 @@ ReadBack readBack(const std::string& path)
 	return rb;
 }
 
-// Writes the buffer as .laz and .las and checks both against the points saveLaz is expected to keep.
-void checkCase(const std::filesystem::path& dir, const std::string& name, const std::vector<Echo>& echoes)
+// Writes the buffer as .laz and .las and checks both against the points saveLaz is expected to keep:
+// every step-th one.
+void checkCase(const std::filesystem::path& dir, const std::string& name, const std::vector<Echo>& echoes, int step)
 {
 	auto buffer = std::make_shared<LidarPointsBuffer>();
 	for(size_t i = 0; i < echoes.size(); i++)
@@ -101,14 +104,14 @@ void checkCase(const std::filesystem::path& dir, const std::string& name, const 
 	{
 		const std::string path = (dir / (name + ext)).string();
 		const auto stats = mandeye::saveLaz(path, buffer);
-		expect(stats.has_value(), name + ext + ": written");
+		expect(stats.has_value() && stats->m_decimationStep == step, name + ext + ": written with decimation step " + std::to_string(step));
 		if(!stats)
 		{
 			continue;
 		}
 		std::vector<Echo> kept;
 		std::array<laszip_U32, 5> byReturn{};
-		for(size_t i = 0; i < echoes.size(); i += stats->m_decimationStep)
+		for(size_t i = 0; i < echoes.size(); i += step)
 		{
 			kept.push_back(echoes[i]);
 			if(echoes[i].number >= 1 && echoes[i].number <= 5)
@@ -145,18 +148,18 @@ int main(int argc, char** argv)
 	std::filesystem::create_directories(dir);
 
 	// Livox Mid-360: one echo per pulse, every point 1 of 1
-	checkCase(dir, "single_echo", std::vector<Echo>(1000, Echo{1, 1}));
+	checkCase(dir, "single_echo", std::vector<Echo>(1000, Echo{1, 1}), 1);
 	// one pulse with two echoes (nearer = 1, farther = 2), then a pulse with one echo
-	checkCase(dir, "two_echoes", {{1, 2}, {2, 2}, {1, 1}});
+	checkCase(dir, "two_echoes", {{1, 2}, {2, 2}, {1, 1}}, 1);
 	// a lidar client that cannot tell the echo leaves 0 of 0, not counted in the header
-	checkCase(dir, "unknown", {{0, 0}, {0, 0}, {1, 1}});
-	// > 4 million points: saveLaz keeps every 3rd one, the header counts only those
+	checkCase(dir, "unknown", {{0, 0}, {0, 0}, {1, 1}}, 1);
+	// > 4 million points: saveLaz keeps every 3rd one (1500001 of 4500001), the header counts only those
 	std::vector<Echo> many;
 	for(size_t i = 0; i < 4500001; i++)
 	{
 		many.push_back(i % 5 == 4 ? Echo{1, 1} : (i % 2 ? Echo{2, 2} : Echo{1, 2}));
 	}
-	checkCase(dir, "decimated", many);
+	checkCase(dir, "decimated", many, 3);
 
 	std::cout << (failures ? "FAILED" : "ALL OK") << std::endl;
 	return failures ? 1 : 0;
