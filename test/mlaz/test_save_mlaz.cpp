@@ -56,6 +56,10 @@ LidarPointsBufferPtr makeBuffer(size_t n)
 		p.timestamp = t0 + i * 4167 + (r % 7);
 		p.line_id = uint8_t(i % 4);
 		p.laser_id = uint16_t(i % 300);
+		// mostly 1 of 1, a two-echo pulse (1 of 2, 2 of 2) and a point whose echo the lidar does not tell (0 of 0)
+		static const uint8_t echo[7][2] = {{1, 1}, {1, 1}, {1, 1}, {1, 2}, {2, 2}, {0, 0}, {1, 1}};
+		p.return_number = echo[i % 7][0];
+		p.number_of_returns = echo[i % 7][1];
 		buffer->push_back(p);
 	}
 	return buffer;
