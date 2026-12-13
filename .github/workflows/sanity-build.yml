@@ -46,8 +46,9 @@ jobs:
           submodules: true
           fetch-depth: 0
 
-      - name: Fetch release tags for forks without tags
+      - name: Prepare Git metadata in the build container
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           if [ -z "$(git tag -l 'v[0-9]*')" ]; then
             git fetch --no-tags https://github.com/JanuszBedkowski/mandeye_controller.git 'refs/tags/v*:refs/tags/v*'
           fi
@@ -68,3 +69,13 @@ jobs:
 
       - name: Build
         run: cmake --build "$BUILD_DIR" --parallel "$(nproc)"
+
+      - name: Verify the controller revision and package version
+        if: matrix.compiler.name == 'gcc' && matrix.profile.name == 'rpi5'
+        run: |
+          grep -aFq "$(git rev-parse HEAD)" "$BUILD_DIR/control_program"
+          cd "$BUILD_DIR"
+          cpack -G DEB
+          version=$(dpkg-deb --field mandeye-multisensor-*.deb Version)
+          echo "Controller package $version"
+          grep -Fx "set(CPACK_PACKAGE_VERSION \"$version\")" PackageVersion.cmake
