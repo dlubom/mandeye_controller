@@ -19,6 +19,7 @@
             }).then(function(data) {
                 var obj = jQuery.parseJSON(data);
 
+                $('.build').text(obj.build);
                 if (obj.hasOwnProperty('fs'))
                 {
                     $('.disk').text( obj.fs.FileSystemClient.free_str);
@@ -212,6 +213,7 @@
             <td class="filesystem"></td>
         </tr>
     </table>
+    <p>Controller build <span class="build"></span></p>
     <ul id="dirs">
         <li><a href="#"></a></li>
     </ul>

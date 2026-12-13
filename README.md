@@ -89,6 +89,18 @@ eventually you can use
 ```bash
 nmtui
 ```
+## Identify a recording
+
+Keep `statusNNNN.json` with the matching `lidarNNNN.laz`. The controller reports the
+nearest release (`version`), Git description (`build`), full commit (`git_commit`)
+and tracked local changes (`git_dirty`). For example, `v0.82-4-g10be275-dirty`
+means four commits after `v0.82` with local edits. Git cannot recover those edits.
+The LAZ generating software field carries a compact version and commit ID.
+
+Use a full clone with release tags (`v0.82` or `v0.83.0`). Without tags the build
+uses the commit alone. Without Git metadata the build is `unknown` and
+`git_dirty` is null. The build never fetches tags itself.
+
 ## Clone and build app
 
 Note that, target hardware is defined during compilation time using `-MANDEYE_HARDWARE_HEADER=mandeye-standard-rpi4.h` parameter.

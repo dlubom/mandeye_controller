@@ -6,9 +6,6 @@ project (mandeye_multisensor)
 set(MANDEYE_HARDWARE_HEADER CACHE STRING "Mandeye hardware setting. Choose one header from 'code/hardware/mandeye-*.h")
 #add_compile_definitions(MANDEYE_HARDWARE_HEADER="${MANDEYE_HARDWARE_HEADER}")
 message(STATUS "Mandeye hardware version is : ${MANDEYE_HARDWARE_HEADER}")
-set (MANDEYE_VERSION "0.82")
-message(STATUS "Mandeye version is : ${MANDEYE_VERSION}")
-
 set(SYSTEM_ARCH "${CMAKE_SYSTEM_PROCESSOR}")
 message("pistache")
 
@@ -65,13 +62,12 @@ if(NOT GPIOD_LIBRARY)
     message(FATAL_ERROR "gpiod library not found. Install apt install libgpiod-dev")
 endif()
 
-# get git info
-execute_process(
-        COMMAND git rev-parse --short HEAD
-        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-        OUTPUT_VARIABLE GIT_HASH
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-)
+include(cmake/BuildInfo.cmake)
+add_custom_target(mandeye_build_info
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/build_info.h" "${CMAKE_BINARY_DIR}/PackageVersion.cmake"
+    COMMAND ${CMAKE_COMMAND} "-DMANDEYE_HARDWARE_HEADER=${MANDEYE_HARDWARE_HEADER}"
+        "-DSYSTEM_ARCH=${SYSTEM_ARCH}" -P "${CMAKE_SOURCE_DIR}/cmake/BuildInfo.cmake"
+    VERBATIM)
 
 # Generate the header file
 configure_file(
@@ -162,6 +158,7 @@ add_executable(control_program code/main.cpp code/gnss.cpp code/web_page.h
         ${LIDAR_SOURCES}
         code/gpios.cpp code/FileSystemClient.cpp code/save_laz.cpp code/save_data.cpp
         code/utils/TimeStampReceiver.cpp code/publisher.cpp)
+add_dependencies(control_program mandeye_build_info)
 
 set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS} -latomic " )
 
@@ -249,7 +246,8 @@ install(FILES packing/check_services.sh DESTINATION /opt/mandeye/)
 # Packaging
 set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGE_NAME "mandeye-multisensor")
-set(CPACK_PACKAGE_VERSION "${MANDEYE_VERSION}-${GIT_HASH}-${MANDEYE_HARDWARE_HEADER}-${SYSTEM_ARCH}")
+set(CPACK_PACKAGE_VERSION "${deb_version}")
+set(CPACK_PROJECT_CONFIG_FILE "${CMAKE_BINARY_DIR}/PackageVersion.cmake")
 set(CPACK_PACKAGE_CONTACT "Michał Pełka <michalpelka@gmail.com>")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS "rapidjson-dev,libserial-dev, libgpiod-dev, libzmq3-dev")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_SOURCE_DIR}/packing/postinst/postinst")
