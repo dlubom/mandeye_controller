@@ -7,6 +7,53 @@
 #include <unistd.h>
 namespace mandeye
 {
+namespace
+{
+constexpr int32_t MaxSessionId = 999999999;
+
+int32_t sessionIdFromDirectoryName(const std::string& name)
+{
+	for(const std::string prefix : {"stopScans_", "continousScanning_"})
+	{
+		if(name.size() <= prefix.size() || name.compare(0, prefix.size(), prefix) != 0)
+		{
+			continue;
+		}
+		const std::string digits = name.substr(prefix.size());
+		if(digits.size() > 9 || digits.find_first_not_of("0123456789") != std::string::npos)
+		{
+			return -1;
+		}
+		return std::stoi(digits);
+	}
+	return -1;
+}
+
+int32_t firstIdAfterRecordedSessions(const std::string& repository)
+{
+	int32_t next = 0;
+	std::error_code ec;
+	for(std::filesystem::directory_iterator it(repository, ec), end; !ec && it != end; it.increment(ec))
+	{
+		const int32_t id = sessionIdFromDirectoryName(it->path().filename().string());
+		if(id >= next)
+		{
+			next = id + 1;
+		}
+	}
+	return next;
+}
+
+bool createNewDirectory(const std::filesystem::path& path, std::error_code& ec)
+{
+	const bool created = std::filesystem::create_directory(path, ec);
+	if(!ec && !created)
+	{
+		ec = std::make_error_code(std::errc::file_exists);
+	}
+	return created && !ec;
+}
+} // namespace
 
 FileSystemClient::FileSystemClient(const std::string& repository)
 	: m_repository(repository)
@@ -92,9 +139,12 @@ int32_t FileSystemClient::GetIdFromManifest()
 	manifestFstream.open(manifest.c_str());
 	if(manifestFstream.good() && manifestFstream.is_open())
 	{
-		uint32_t id{0};
-		manifestFstream >> id;
-		return (id++);
+		int64_t id{0};
+		if(!(manifestFstream >> id) || id < 0 || id > MaxSessionId)
+		{
+			id = 0;
+		}
+		return static_cast<int32_t>(id);
 	}
 	std::ofstream manifestOFstream;
 	manifestOFstream.open(manifest.c_str());
@@ -113,6 +163,15 @@ int32_t FileSystemClient::GetNextIdFromManifest()
 {
 	std::filesystem::path manifest = std::filesystem::path(m_repository) / std::filesystem::path(manifestFilename);
 	int32_t id = GetIdFromManifest();
+	const int32_t idAfterRecorded = firstIdAfterRecordedSessions(m_repository);
+	if(idAfterRecorded > id)
+	{
+		id = idAfterRecorded;
+	}
+	if(id >= MaxSessionId)
+	{
+		return -1;
+	}
 	id++;
 	m_nextId = id;
 	std::ofstream manifestOFstream;
@@ -133,12 +192,16 @@ bool FileSystemClient::CreateDirectoryForContinousScanning(std::string& writable
 	{
 		//auto id = GetNextIdFromManifest();
 		auto id = id_manifest;
+		if(id < 0)
+		{
+			return false;
+		}
 		char dirName[256];
 		snprintf(dirName, 256, "continousScanning_%04d", id);
 		std::filesystem::path newDirPath = std::filesystem::path(m_repository) / std::filesystem::path(dirName);
 		std::cout << "Creating directory " << newDirPath.string() << std::endl;
 		std::error_code ec;
-		std::filesystem::create_directories(newDirPath, ec);
+		createNewDirectory(newDirPath, ec);
 		m_error = ec.message();
 		if(ec.value() == 0)
 		{
@@ -170,13 +233,18 @@ bool FileSystemClient::CreateDirectoryForStopScans(std::string& writable_dir, in
 
 	if(GetIsWritable())
 	{
-		id_manifest = GetNextIdFromManifest() - 1;
+		const int32_t nextId = GetNextIdFromManifest();
+		if(nextId <= 0)
+		{
+			return false;
+		}
+		id_manifest = nextId - 1;
 		char dirName[256];
 		snprintf(dirName, 256, "stopScans_%04d", id_manifest);
 		std::filesystem::path newDirPath = std::filesystem::path(m_repository) / std::filesystem::path(dirName);
 		std::cout << "Creating directory " << newDirPath.string() << std::endl;
 		std::error_code ec;
-		std::filesystem::create_directories(newDirPath, ec);
+		createNewDirectory(newDirPath, ec);
 		m_error = ec.message();
 		if(ec.value() == 0)
 		{
