@@ -1,4 +1,5 @@
 #include "FileSystemClient.h"
+#include "build_info.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -83,7 +84,7 @@ int32_t FileSystemClient::GetIdFromManifest()
 	std::filesystem::path versionfn = std::filesystem::path(m_repository) / std::filesystem::path(versionFilename);
 	std::ofstream versionOFstream;
 	versionOFstream.open(versionfn.c_str());
-	versionOFstream << "Version 0.6-dev" << std::endl;
+	versionOFstream << "Version " MANDEYE_BUILD "\nCommit " GIT_COMMIT << std::endl;
 
 	std::filesystem::path manifest = std::filesystem::path(m_repository) / std::filesystem::path(manifestFilename);
 	std::unique_lock<std::mutex> lck(m_mutex);

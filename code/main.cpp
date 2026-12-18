@@ -13,6 +13,7 @@
 #include "lidars/BaseLidarClient.h"
 #include "lidars/LidarImplementations.h"
 
+#include "build_info.h"
 #include "compilation_constants.h"
 #include "gnss.h"
 #include "publisher.h"
@@ -106,6 +107,9 @@ std::string produceReport(bool reportUSB = true)
 	j["name"] = "Mandeye";
 	j["hash"] = GIT_HASH;
 	j["version"] = MANDEYE_VERSION;
+	j["build"] = MANDEYE_BUILD;
+	j["git_commit"] = GIT_COMMIT;
+	j["git_dirty"] = GIT_DIRTY;
 	j["hardware"] = MANDEYE_HARDWARE_HEADER;
 	j["arch"] = SYSTEM_ARCH;
 	j["lidar_sdk"] = lidarSDKToUse;
@@ -810,7 +814,7 @@ struct PistacheServerHandler : public Http::Handler
 int main(int argc, char** argv)
 {
 
-	std::cout << "program: " << argv[0] << " " << MANDEYE_VERSION << " " << MANDEYE_HARDWARE_HEADER << std::endl;
+	std::cout << "program: " << argv[0] << " " << MANDEYE_BUILD << " " << MANDEYE_HARDWARE_HEADER << std::endl;
 	Address addr(Ipv4::any(), SERVER_PORT);
 
 	mandeye::disableBuzzer = utils::getEnvBool("MANDEYE_DISABLE_BUZZER", false);

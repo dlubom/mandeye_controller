@@ -1,4 +1,6 @@
 #include "save_laz.h"
+#include "build_info.h"
+#include <cstring>
 #include <iostream>
 #include <laszip/laszip_api.h>
 #include <tracy/Tracy.hpp>
@@ -92,6 +94,16 @@ std::optional<mandeye::LazStats> mandeye::saveLaz(const std::string& filename, L
 		num_points++;
 	}
 	stats.m_decimationStep = step;
+
+	static_assert(sizeof(MANDEYE_LAZ_ID) <= sizeof(header->generating_software));
+	std::memset(header->generating_software, 0, sizeof(header->generating_software));
+	std::memcpy(header->generating_software, MANDEYE_LAZ_ID, sizeof(MANDEYE_LAZ_ID));
+	if(laszip_preserve_generating_software(laszip_writer, 1))
+	{
+		fprintf(stderr, "DLL ERROR: preserving controller build ID\n");
+		laszip_destroy(laszip_writer);
+		return nullopt;
+	}
 
 	header->file_source_ID = 4711;
 	header->global_encoding = (1 << 0); // see LAS specification for details

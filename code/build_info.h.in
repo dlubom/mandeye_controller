@@ -1,0 +1,8 @@
+#pragma once
+
+#define MANDEYE_VERSION "@MANDEYE_VERSION@"
+#define MANDEYE_BUILD "@MANDEYE_BUILD@"
+#define MANDEYE_LAZ_ID "@laz_id@"
+#define GIT_HASH "@GIT_HASH@"
+#define GIT_COMMIT "@GIT_COMMIT@"
+#define GIT_DIRTY @GIT_DIRTY@

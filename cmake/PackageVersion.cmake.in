@@ -1,0 +1,3 @@
+# CPack reads the version from the last build, even if HEAD has moved since then.
+set(CPACK_PACKAGE_VERSION "@deb_version@")
+set(CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}-@MANDEYE_HARDWARE_HEADER@-@SYSTEM_ARCH@")
