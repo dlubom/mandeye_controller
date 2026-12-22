@@ -25,3 +25,6 @@
 [submodule "3rd/tracy"]
 	path = 3rd/tracy
 	url = https://github.com/wolfpld/tracy.git
+[submodule "3rd/mlaz"]
+	path = 3rd/mlaz
+	url = https://gitlab.com/GitMF/mlaz.git

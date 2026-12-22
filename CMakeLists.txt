@@ -21,6 +21,10 @@ message("LASzip library")
 add_subdirectory(3rd/LASzip)
 include_directories(3rd/LASzip/include)
 
+message("mLAZ writer")
+# mLAZ writer (3rd/mlaz submodule, pinned to a codec release tag)
+include(cmake/Mlaz.cmake)
+
 message("INCBIN")
 # INCBIN
 include_directories(3rd/incbin)
@@ -160,13 +164,13 @@ endif()
 add_executable(control_program code/main.cpp code/gnss.cpp code/web_page.h
         ${LIDAR_SOURCES}
         ${LIDAR_SOURCES}
-        code/gpios.cpp code/FileSystemClient.cpp code/save_laz.cpp code/save_data.cpp
+        code/gpios.cpp code/FileSystemClient.cpp code/save_laz.cpp code/save_mlaz.cpp code/save_data.cpp
         code/utils/TimeStampReceiver.cpp code/publisher.cpp)
 
 set(CMAKE_CXX_LINK_FLAGS "${CMAKE_CXX_LINK_FLAGS} -latomic " )
 
 
-target_link_libraries(control_program pthread ${LIDAR_LIBRARIES} pistache atomic laszip ${LIBSERIAL_LIBRARY} minea gpiod zmq)
+target_link_libraries(control_program pthread ${LIDAR_LIBRARIES} pistache atomic laszip mlaz_writer ${LIBSERIAL_LIBRARY} minea gpiod zmq)
 
 if(MANDEYE_USE_TRACY)
     target_link_libraries(control_program TracyClient)
@@ -251,6 +255,6 @@ set(CPACK_GENERATOR "DEB")
 set(CPACK_PACKAGE_NAME "mandeye-multisensor")
 set(CPACK_PACKAGE_VERSION "${MANDEYE_VERSION}-${GIT_HASH}-${MANDEYE_HARDWARE_HEADER}-${SYSTEM_ARCH}")
 set(CPACK_PACKAGE_CONTACT "Michał Pełka <michalpelka@gmail.com>")
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "rapidjson-dev,libserial-dev, libgpiod-dev, libzmq3-dev")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "rapidjson-dev,libserial-dev, libgpiod-dev, libzmq3-dev, libzstd1, zlib1g")
 set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_CURRENT_SOURCE_DIR}/packing/postinst/postinst")
 include(CPack)

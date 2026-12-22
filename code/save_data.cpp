@@ -1,6 +1,7 @@
 #include "save_data.h"
 #include "hardware_config/mandeye.h"
 #include "save_laz.h"
+#include "save_mlaz.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -46,12 +47,41 @@ void saveLidarList(const std::unordered_map<uint32_t, std::string>& lidars, cons
 	std::cout << "Savig lidar list of size " << lidars.size() << " to " << lidarFilePath << std::endl;
 
 	std::ofstream lidarStream(lidarFilePath);
-	for(const auto& [id, sn] : lidars)
-	{
-		lidarStream << id << " " << sn << "\n";
-	}
+	lidarStream << lidarListText(lidars);
 	system("sync");
 	return;
+}
+
+std::string lidarListText(const std::unordered_map<uint32_t, std::string>& lidars)
+{
+	std::ostringstream text;
+	for(const auto& [id, sn] : lidars)
+	{
+		text << id << " " << sn << "\n";
+	}
+	return text.str();
+}
+
+std::pair<std::string, std::optional<LazStats>>
+savePointcloudMlaz(LidarPointsBufferPtr buffer, const std::string& directory, int chunk, const std::string& lidarList)
+{
+	char lidarName[256];
+	const auto start = std::chrono::steady_clock::now();
+	snprintf(lidarName, 256, "lidar%04d.mlaz", chunk);
+	std::filesystem::path lidarFilePath = std::filesystem::path(directory) / std::filesystem::path(lidarName);
+	std::cout << "Savig lidar buffer of size " << buffer->size() << " to " << lidarFilePath << std::endl;
+	auto saveStatus = saveMlaz(lidarFilePath.string(), buffer, lidarList); // fsync + rename inside
+	const auto end = std::chrono::steady_clock::now();
+	const std::chrono::duration<float> elapsed_seconds = end - start;
+	if(saveStatus)
+	{
+		saveStatus->m_saveDurationSec2 = elapsed_seconds.count(); // no OnSavedLaz: one signal per chunk, the caller decides
+	}
+	else
+	{
+		std::cout << "Error saving mlaz file " << lidarFilePath << std::endl;
+	}
+	return {lidarFilePath.string(), saveStatus};
 }
 
 void saveImuData(LidarIMUBufferPtr buffer, const std::string& directory, int chunk)

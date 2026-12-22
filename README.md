@@ -56,7 +56,7 @@ The software can run other distros (e.g. Ubuntu), but it is not tested and maint
 ```bash
 sudo apt-get update
 sudo apt-get upgrade
-sudo apt-get install build-essential cmake git rapidjson-dev debhelper build-essential ntfs-3g libserial-dev libgpiod-dev libzmq3-dev libpistache-dev libcamera-dev linuxptp debhelper libopencv-dev pps-tools ppsh nlohmann-json3-dev
+sudo apt-get install build-essential cmake git rapidjson-dev debhelper build-essential ntfs-3g libserial-dev libgpiod-dev libzmq3-dev libpistache-dev libcamera-dev linuxptp debhelper libopencv-dev pps-tools ppsh nlohmann-json3-dev libzstd-dev zlib1g-dev
 ```
 
 ## Static IP for eth0
@@ -223,6 +223,55 @@ You can set the SDK to use in two ways:
 {
   "lidar_sdk": "LIVOX_SDK2"
 }
+```
+
+## Point-cloud format: LAZ or lossless mLAZ
+
+By default every chunk is saved as `lidarNNNN.laz`, exactly as before. The
+controller can also save chunks as `lidarNNNN.mlaz`, a lossless format from the
+mLAZ codec (https://gitlab.com/GitMF/mlaz, submodule `3rd/mlaz`). Choose the
+format with `point_format` in `/media/usb/mandeye_config.json` and restart the
+controller:
+
+| `point_format`    | Files per chunk                                      |
+|-------------------|------------------------------------------------------|
+| missing or `laz`  | `lidarNNNN.laz` (default)                            |
+| `mlaz`            | `lidarNNNN.mlaz`                                     |
+| `both`            | `lidarNNNN.laz` and `lidarNNNN.mlaz` from one buffer |
+
+```json
+{ "point_format": "mlaz" }
+```
+
+To go back to LAZ, remove the key or set it to `laz`. mLAZ is enabled only for
+`LIVOX_SDK2`; with another LiDAR SDK, or with an unknown value, the controller
+saves LAZ and the web page shows a warning. If an mLAZ file cannot be saved,
+the chunk is saved as LAZ instead.
+
+`lidarNNNN.mlaz` holds the same LAS 1.2 file the controller would save as
+uncompressed `lidarNNNN.las` (same points, decimation and header), except the
+header's generating software is `Mandeye mLAZ <codec version>`. The serial
+numbers from `lidarNNNN.sn` are stored inside the file as well. Decode it with
+the `mlaz` tool from the codec repository:
+
+```bash
+mlaz decompress lidar0001.mlaz lidar0001.las --sn lidar0001.sn
+mlaz verify lidar0001.mlaz
+```
+
+Each `statusNNNN.json` reports `point_format` (`configured`, `effective`,
+`warning` and `last_chunk`, the format the chunk was saved in) and, when mLAZ
+is on, `lastMlazStatus`. The web status table shows the format.
+
+`test/mlaz` checks the mLAZ writer against the LAZ writer without LiDAR SDKs
+(needs `libzstd-dev zlib1g-dev nlohmann-json3-dev` and Python with laspy/lazrs):
+
+```bash
+git submodule update --init 3rd/LASzip 3rd/tracy 3rd/mlaz
+make -C 3rd/mlaz mlaz                      # the mlaz tool, decodes .mlaz
+pip install "laspy[lazrs]"
+cmake -S test/mlaz -B build-mlaz-test && cmake --build build-mlaz-test -j
+python3 test/mlaz/check_save_mlaz.py --test build-mlaz-test/test_save_mlaz --mlaz 3rd/mlaz/mlaz
 ```
 
 # Installation and usage of the package
