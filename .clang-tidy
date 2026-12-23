@@ -1,3 +1,30 @@
-Checks: '-*,clang-analyzer-core.DivideZero,clang-analyzer-core.NullDereference,clang-analyzer-cplusplus.NewDelete,clang-analyzer-cplusplus.NewDeleteLeaks,clang-analyzer-unix.Malloc,bugprone-integer-division,bugprone-use-after-move'
-WarningsAsErrors: 'clang-analyzer-core.DivideZero,clang-analyzer-core.NullDereference,clang-analyzer-cplusplus.NewDelete,clang-analyzer-cplusplus.NewDeleteLeaks,clang-analyzer-unix.Malloc,bugprone-integer-division,bugprone-use-after-move'
-HeaderFilterRegex: '(^|/)(code/|extras/(rtkNmea|utils)/|extras/libcamera/LibCameraWrapper\.h$)'
+Checks: >-
+  -*, clang-analyzer-*, bugprone-*, concurrency-*, performance-*, portability-*,
+  cert-*, -cert-env33-c, -cert-err33-c, -cert-err58-cpp,
+  misc-*, -misc-definitions-in-headers, -misc-no-recursion,
+  -misc-non-private-member-variables-in-classes, -misc-unused-parameters,
+  cppcoreguidelines-avoid-goto, cppcoreguidelines-c-copy-assignment-signature,
+  cppcoreguidelines-explicit-virtual-functions, cppcoreguidelines-interfaces-global-init,
+  cppcoreguidelines-no-malloc, cppcoreguidelines-pro-type-const-cast,
+  cppcoreguidelines-pro-type-static-cast-downcast, cppcoreguidelines-slicing,
+  modernize-make-*, modernize-replace-*, modernize-use-override, modernize-use-noexcept,
+  modernize-use-emplace, modernize-use-equals-*, modernize-use-uncaught-exceptions,
+  modernize-use-default-member-init, modernize-use-transparent-functors, modernize-avoid-bind,
+  modernize-loop-convert, modernize-use-bool-literals, modernize-use-using,
+  modernize-unary-static-assert, modernize-deprecated-ios-base-aliases, modernize-shrink-to-fit,
+  readability-container-data-pointer, readability-delete-null-pointer,
+  readability-misleading-indentation, readability-misplaced-array-index, readability-redundant-*,
+  -readability-redundant-control-flow, -readability-redundant-string-init,
+  readability-string-compare, readability-suspicious-call-argument,
+  readability-uniqueptr-delete-release, readability-static-definition-in-anonymous-namespace,
+  readability-simplify-subscript-expr, readability-non-const-parameter,
+  readability-make-member-function-const, readability-use-anyofallof,
+  boost-*, hicpp-exception-baseclass, hicpp-multiway-paths-covered, hicpp-undelegated-constructor
+# Keep these diagnostics visible pending separate fixes.
+WarningsAsErrors: >-
+  *, -bugprone-narrowing-conversions, -concurrency-mt-unsafe,
+  -bugprone-easily-swappable-parameters, -performance-unnecessary-value-param,
+  -bugprone-exception-escape, -bugprone-too-small-loop-variable,
+  -clang-analyzer-deadcode.DeadStores
+# Exclude code/../3rd/minmea and the nested u8g8-arm submodule.
+HeaderFilterRegex: '(^|/)(code/[^.]|extras/[^/]+/[^/]+\.h$)'

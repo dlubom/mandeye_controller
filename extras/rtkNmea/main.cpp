@@ -262,7 +262,7 @@ int main(int argc, char** argv)
 	// Enable ReuseAddr to allow fast restarts
 	auto opts = Http::Endpoint::options()
 					.threads(1)
-					.maxRequestSize(1 * 1024 * 1024) // 1 MB
+					.maxRequestSize(size_t{1024} * 1024) // 1 MB
 					.flags(Tcp::Options::ReuseAddr);
 	server.init(opts);
 

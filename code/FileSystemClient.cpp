@@ -272,7 +272,7 @@ nlohmann::json FileSystemClient::GetConfig()
 }
 double FileSystemClient::BenchmarkWriteSpeed(const std::string& filename, size_t fileSizeMB)
 {
-	const size_t bufferSize = 1024 * 1024; // 1 MB buffer
+	const size_t bufferSize = size_t{1024} * 1024; // 1 MB buffer
 	std::vector<char> buffer(bufferSize, 0xAA);
 	std::filesystem::path fileName = std::filesystem::path(m_repository) / std::filesystem::path(filename);
 	std::ofstream out(fileName.string(), std::ios::binary);
