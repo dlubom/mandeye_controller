@@ -17,14 +17,16 @@ jobs:
       fail-fast: false
       matrix:
         compiler:
-          - { name: gcc, cc: gcc, cxx: g++ }
-          - { name: clang, cc: clang, cxx: clang++ }
+          - { name: gcc, cc: gcc, cxx: g++, generator: 'Unix Makefiles', build_args: '' }
+          # Ninja -k 0 collects clang-tidy findings across targets and still fails the build.
+          - { name: clang, cc: clang, cxx: clang++, generator: Ninja, build_args: '-- -k 0' }
         profile:
           - { name: rpi5, header: mandeye-standard-rpi5.h, libcamera: 'OFF' }
           - { name: cm5, header: mandeye-direct-cm5.h, libcamera: 'OFF' }
     env:
       CC: ${{ matrix.compiler.cc }}
       CXX: ${{ matrix.compiler.cxx }}
+      CMAKE_GENERATOR: ${{ matrix.compiler.generator }}
       BUILD_DIR: build-${{ matrix.compiler.name }}-${{ matrix.profile.name }}
 
     steps:
@@ -37,9 +39,9 @@ jobs:
             libpistache-dev rapidjson-dev nlohmann-json3-dev cppzmq-dev pps-tools
           update-ca-certificates
 
-      - name: Install Clang and clang-tidy
+      - name: Install Clang, clang-tidy and Ninja
         if: matrix.compiler.name == 'clang'
-        run: apt-get install -y -qq --no-install-recommends clang clang-tidy
+        run: apt-get install -y -qq --no-install-recommends clang clang-tidy ninja-build
 
       - uses: actions/checkout@v4
         with:
@@ -56,4 +58,4 @@ jobs:
             -DMANDEYE_STRICT_BUILD=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 
       - name: Build
-        run: cmake --build "$BUILD_DIR" --parallel "$(nproc)"
+        run: cmake --build "$BUILD_DIR" --parallel "$(nproc)" ${{ matrix.compiler.build_args }}
