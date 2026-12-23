@@ -2,7 +2,7 @@
 
 // Set I2C bus and address
 #define I2C_BUS 1
-#define I2C_ADDRESS 0x3c * 2
+#define I2C_ADDRESS (0x3c * 2)
 // Check https://github.com/olikraus/u8g2/wiki/u8g2setupcpp for all supported devices
 static U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/
 												U8X8_PIN_NONE);
